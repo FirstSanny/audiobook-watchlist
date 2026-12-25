@@ -84,7 +84,7 @@ def test_callback_creates_session_and_redirects_home(settings: Settings) -> None
         response = client.get("/auth/callback?code=abc&state=xyz", follow_redirects=False)
         assert response.status_code == 303
         assert response.headers["location"] == "/"
-        assert captured["redirect_uri"] == "https://watchlist.example.com/auth/callback"
+        assert "redirect_uri" not in captured
         page = client.get("/", follow_redirects=False)
     assert page.status_code == 200
     assert "alice" in page.text

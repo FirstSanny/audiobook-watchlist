@@ -124,6 +124,11 @@ def _redirect_back(form: dict[str, str]) -> RedirectResponse:
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
+    if not logging.getLogger().handlers:
+        logging.basicConfig(
+            level=logging.INFO,
+            format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        )
     templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
     static_dir = Path(__file__).parent / "static"
 
@@ -193,9 +198,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if oauth is None:
             return PlainTextResponse("OIDC is not configured.", status_code=503)
         try:
-            token = await oauth.oidc.authorize_access_token(
-                request, redirect_uri=settings.callback_url
-            )
+            token = await oauth.oidc.authorize_access_token(request)
         except Exception:
             logger.exception("OIDC callback failed")
             return PlainTextResponse("Login failed.", status_code=400)
