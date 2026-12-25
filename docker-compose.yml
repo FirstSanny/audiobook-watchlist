@@ -1,0 +1,19 @@
+services:
+  watchlist:
+    image: ghcr.io/firstsanny/audiobook-watchlist:latest
+    container_name: audiobook-watchlist
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - watchlist-data:/data
+    ports:
+      - "8000:8000"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  watchlist-data:

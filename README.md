@@ -1,0 +1,194 @@
+# audiobook-watchlist
+
+A small self-hosted web app that watches the Audible catalogue for new releases by
+author or series, matches them against an Audiobookshelf library, and coordinates
+who buys which title before a release. Login is via OpenID Connect; the app has no
+local user database.
+
+It does not download anything. It reports new titles and tracks the path from
+`new` to `reserved` to `bought` to `present` in Audiobookshelf.
+
+## What it does
+
+- Watches an author (name, optional Audible author ASIN) or a series (name and
+  series ASIN) in one Audible marketplace region.
+- Scans once a day (or from an external cron) through the unofficial Audible
+  catalogue JSON API, paginates backwards in release date, and applies language,
+  author ASIN and series ASIN filters on the client side.
+- Fetches product details for new ASINs: title, authors, series/sequence,
+  language, release date, preorder flag, cover.
+- Matches titles against an Audiobookshelf library by `media.metadata.asin`,
+  falling back to normalized title plus author.
+- Sends one plain-text digest email when there are new titles or titles that
+  arrived in Audiobookshelf. It sends no mail when nothing changed.
+- Records scan errors per watch and per scan, and sends an error email after
+  three consecutive failed runs (`FAILURE_ALERT_AFTER`).
+- Provides a server-rendered page with tabs for `new`, `reserved`, `bought`,
+  `present` and `ignored`, plus watch management.
+
+The Audible catalogue API is undocumented and can change or rate-limit without
+notice. Requests use retries with exponential backoff, and failures are stored in
+the database and shown on the page instead of being swallowed.
+
+## Pages and flow
+
+- `GET /` lists titles. Tabs filter by state: New, Reserved, Bought, Present,
+  Ignored.
+- **Reserve (I'll buy it)** moves a `new` title to `reserved` with an atomic SQL
+  update (`WHERE state = 'new'`). A second user sees who reserved it.
+- **Release reservation** and **Mark as bought** are only available to the user
+  who reserved the title. Marking as bought expects the title to appear in
+  Audiobookshelf later (for example through a separate purchase-to-library
+  import); the next scan moves it to `present`.
+- **Ignore** moves a `new` title to `ignored`; ignored titles are never reported
+  again.
+- Watches can be added, paused/resumed and deleted. Deleting a watch also deletes
+  its titles.
+- All routes except `/healthz` and the OIDC login/callback routes require a
+  session. Every POST form carries a CSRF token stored in the signed session
+  cookie.
+
+A watch starts with the current catalogue as baseline: only titles with a release
+date on or after the watch creation date (with one day of grace) are recorded.
+Preorders with future release dates are included and marked as preorder. A title
+with no usable release date is skipped. Author watches filter on the author ASIN
+when one is configured; if the catalogue entry exposes no author ASINs at all,
+the exact author name is used as fallback. Series watches compare the series ASIN
+and do not fall back to the name.
+
+## Quick start
+
+The repository ships a [docker-compose.yml](docker-compose.yml) example:
+
+```bash
+cp .env.example .env
+# edit .env: at least PUBLIC_URL, SECRET_KEY and the OIDC settings
+docker compose up -d
+```
+
+The image is published to GitHub Container Registry:
+
+- `ghcr.io/firstsanny/audiobook-watchlist:latest` — latest version tag
+- `ghcr.io/firstsanny/audiobook-watchlist:edge` — build from `main`
+- `ghcr.io/firstsanny/audiobook-watchlist:X.Y.Z` — release tag
+
+Images run as an unprivileged user (`uid 10001`) and listen on port 8000. The
+example compose file uses a named volume for `/data`; if you bind-mount a host
+directory instead, make sure that uid can write to it.
+
+Put the app behind an HTTPS reverse proxy and set `PUBLIC_URL` to the external
+base URL. The app trusts `X-Forwarded-*` headers from the proxy (uvicorn
+`--proxy-headers --forwarded-allow-ips *`), so terminate TLS only at the proxy.
+
+## Configuration
+
+All settings come from environment variables. Copy `.env.example` and adjust it.
+
+| Variable | Default | Required | Description |
+|---|---|---|---|
+| `PUBLIC_URL` | `http://localhost:8000` | yes in practice | External base URL without trailing slash. Used for links in mails and the OIDC callback. |
+| `SECRET_KEY` | — | yes | Signs the session cookie. At least 16 characters; use a long random value. |
+| `DATABASE_PATH` | `/data/watchlist.db` | no | SQLite database file (WAL mode). Parent directory is created. |
+| `AUDIBLE_REGION` | `de` | no | Default marketplace region for new watches. Maps to `api.audible.<domain>` (for example `de` → `audible.de`, `us` → `audible.com`). |
+| `AUDIBLE_LANGUAGES` | `german,english` | no | Default comma-separated language filter for new watches. Matches the catalogue's `language` value case-insensitively. |
+| `AUDIBLE_MAX_PAGES` | `4` | no | Maximum pages of 50 catalogue products fetched per watch and scan. |
+| `AUDIBLE_TIMEOUT` | `15.0` | no | HTTP timeout in seconds for Audible requests. |
+| `AUDIBLE_RETRY_BACKOFF` | `1.0` | no | Base seconds for exponential backoff; up to 3 attempts for network errors, 429 and 5xx. |
+| `ABS_BASE_URL` | empty | no | Audiobookshelf base URL, for example `https://audiobookshelf.example.com`. Matching is disabled unless both this and `ABS_API_KEY` are set. |
+| `ABS_API_KEY` | empty | no | Audiobookshelf API key with read access to the library. |
+| `ABS_LIBRARY` | empty | no | Library name or id. Empty selects the first book library returned by `/api/libraries`. |
+| `SMTP_HOST` | empty | no | SMTP host. Mail is disabled unless this, `SMTP_FROM` and `MAIL_TO` are set. |
+| `SMTP_PORT` | `587` | no | SMTP port. Port 465 uses implicit TLS; all other ports use STARTTLS. |
+| `SMTP_USER` | empty | no | SMTP username; login is skipped when empty. |
+| `SMTP_PASSWORD` | empty | no | SMTP password. |
+| `SMTP_FROM` | empty | no | Sender address for digests and error mails. |
+| `MAIL_TO` | empty | no | Comma-separated recipient addresses. |
+| `SMTP_TIMEOUT` | `20.0` | no | SMTP timeout in seconds. |
+| `OIDC_ISSUER` | empty | yes for login | OIDC issuer URL. Discovery is read from `<issuer>/.well-known/openid-configuration`. |
+| `OIDC_CLIENT_ID` | empty | yes for login | OIDC client id. |
+| `OIDC_CLIENT_SECRET` | empty | yes for login | OIDC client secret (confidential client, Authorization Code flow). |
+| `OIDC_SCOPES` | `openid profile email` | no | Requested scopes. |
+| `OIDC_USERNAME_CLAIM` | `preferred_username` | no | Claim used as display name. Login fails if it is missing. |
+| `SESSION_COOKIE_SECURE` | `true` | no | Adds the `Secure` attribute to the session cookie. Set to `false` only for plain-HTTP local development. |
+| `SESSION_MAX_AGE` | `604800` | no | Session lifetime in seconds. |
+| `SCAN_ENABLED` | `false` | no | Starts the in-process daily scheduler. The example compose file sets it to `true`. |
+| `SCAN_TIME` | `06:30` | no | Daily scan time as `HH:MM` (24-hour). |
+| `SCAN_TIMEZONE` | `UTC` | no | IANA timezone for `SCAN_TIME`, for example `Europe/Berlin`. |
+| `FAILURE_ALERT_AFTER` | `3` | no | Consecutive failures before an error email is sent. |
+
+## OIDC setup
+
+Create a confidential OIDC client (Authorization Code flow) with:
+
+- Redirect URI: `<PUBLIC_URL>/auth/callback`
+- Scopes: `openid profile email`
+- A user claim named `preferred_username` (or set `OIDC_USERNAME_CLAIM` to your
+  provider's claim). The app uses this name for reservations and purchases; it
+  has no roles, so every authenticated user can reserve, buy and manage watches.
+
+Set `OIDC_ISSUER`, `OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET`. Without them, pages
+redirect to `/auth/login`, which answers `503 OIDC is not configured.`
+
+Login uses Authlib's Authorization Code flow against the issuer's discovery
+document. Logout clears the local session and redirects to `/`.
+
+## Scan operation
+
+The scan can run in two ways:
+
+1. **Scheduler in the app container** (`SCAN_ENABLED=true`): one asyncio task
+   computes the next local `SCAN_TIME` and runs the scan in a worker thread.
+   Run a single app worker; multiple replicas would scan multiple times.
+2. **External cron** (`SCAN_ENABLED=false`):
+
+   ```bash
+   docker compose exec -T watchlist python -m app.scan
+   ```
+
+   The CLI prints a one-line summary and exits `1` on a scan-level failure
+   (for example Audiobookshelf unreachable or misconfigured), so cron can alert
+   on the exit code. Per-watch failures are stored and mailed by the app.
+
+Each run:
+
+1. Loads the Audiobookshelf library index once, if configured.
+2. Scans every active watch through the Audible catalogue API.
+3. Fetches details for ASINs not seen before and stores them as `present` when
+   they already exist in Audiobookshelf, otherwise as `new`.
+4. Reconciles `new`, `reserved` and `bought` titles against Audiobookshelf and
+   records arrivals.
+5. Sends one digest email for pending `new` titles and pending arrivals, then
+   marks them notified. If SMTP fails, titles stay pending and the error is
+   shown on the page; the next successful run sends the digest.
+6. Sends an error email when a watch reaches `FAILURE_ALERT_AFTER` consecutive
+   failures, or when the scan itself fails that many runs in a row.
+
+The database is SQLite in WAL mode. An interrupted scan simply leaves
+`notified_at` unset and the next run retries.
+
+## Development
+
+Python 3.13 is required.
+
+```bash
+python3.13 -m venv .venv
+. .venv/bin/activate
+pip install -e ".[dev]"
+ruff check .
+ruff format --check .
+pytest
+```
+
+Tests run without network access: Audible JSON fixtures cover filtering and
+parsing, HTTP clients use `httpx.MockTransport`, and SMTP uses a fake server.
+To run the app locally, create a `.env`, export it, and start
+`uvicorn app.main:create_app --factory --reload`; set `SESSION_COOKIE_SECURE=false`
+and use `http://localhost:8000` until a TLS proxy is in front.
+
+CI (`.github/workflows/ci.yml`) runs ruff, pytest and a Docker build. A push to
+`main` publishes the `edge` image; a tag like `v0.1.0` publishes `0.1.0` and
+`latest`.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
