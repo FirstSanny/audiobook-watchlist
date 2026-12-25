@@ -1,0 +1,363 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .audible import ProductInfo
+
+VALID_STATES = ("new", "reserved", "bought", "present", "ignored")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS watches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL CHECK (kind IN ('author', 'series')),
+    name TEXT NOT NULL,
+    asin TEXT,
+    region TEXT NOT NULL,
+    languages TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    last_scan_at TEXT,
+    last_error TEXT,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_watches_active ON watches(active);
+
+CREATE TABLE IF NOT EXISTS titles (
+    asin TEXT PRIMARY KEY,
+    watch_id INTEGER NOT NULL REFERENCES watches(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    subtitle TEXT,
+    authors TEXT NOT NULL DEFAULT '[]',
+    series_name TEXT,
+    series_asin TEXT,
+    sequence TEXT,
+    language TEXT,
+    release_date TEXT,
+    is_preorder INTEGER NOT NULL DEFAULT 0,
+    cover_url TEXT,
+    audible_url TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'new'
+        CHECK (state IN ('new', 'reserved', 'bought', 'present', 'ignored')),
+    reserved_by TEXT,
+    reserved_at TEXT,
+    bought_by TEXT,
+    bought_at TEXT,
+    ignored_by TEXT,
+    ignored_at TEXT,
+    abs_item_id TEXT,
+    first_seen_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    notified_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_titles_state ON titles(state);
+CREATE INDEX IF NOT EXISTS idx_titles_watch ON titles(watch_id);
+
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+META_DEFAULTS: dict[str, str] = {
+    "abs_library_id": "",
+    "abs_library_name": "",
+    "last_scan_at": "",
+    "last_scan_error": "",
+    "scan_failures": "0",
+    "last_digest_at": "",
+    "last_mail_error": "",
+}
+
+
+def utc_now_iso() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def connect(path: str | Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(str(path), timeout=30.0, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 10000")
+    return conn
+
+
+def init_db(path: str | Path) -> None:
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    conn = connect(path)
+    try:
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.executescript(SCHEMA)
+    finally:
+        conn.close()
+
+
+@dataclass(frozen=True)
+class ReserveResult:
+    status: str  # "reserved", "conflict", "missing", or the current state
+    reserved_by: str | None = None
+
+
+def create_watch(
+    conn: sqlite3.Connection,
+    *,
+    kind: str,
+    name: str,
+    asin: str | None,
+    region: str,
+    languages: str,
+    now: str,
+) -> int:
+    cur = conn.execute(
+        "INSERT INTO watches (kind, name, asin, region, languages, active, created_at)"
+        " VALUES (?, ?, ?, ?, ?, 1, ?)",
+        (kind, name, asin, region, languages, now),
+    )
+    if cur.lastrowid is None:
+        raise RuntimeError("watch insert returned no row id")
+    return int(cur.lastrowid)
+
+
+def get_watch(conn: sqlite3.Connection, watch_id: int) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM watches WHERE id = ?", (watch_id,)).fetchone()
+
+
+def list_watches(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return list(conn.execute("SELECT * FROM watches ORDER BY id").fetchall())
+
+
+def set_watch_active(conn: sqlite3.Connection, watch_id: int, active: bool) -> bool:
+    cur = conn.execute("UPDATE watches SET active = ? WHERE id = ?", (int(active), watch_id))
+    return cur.rowcount == 1
+
+
+def delete_watch(conn: sqlite3.Connection, watch_id: int) -> bool:
+    cur = conn.execute("DELETE FROM watches WHERE id = ?", (watch_id,))
+    return cur.rowcount == 1
+
+
+def record_watch_success(conn: sqlite3.Connection, watch_id: int, now: str) -> None:
+    conn.execute(
+        "UPDATE watches SET last_scan_at = ?, last_error = NULL, consecutive_failures = 0"
+        " WHERE id = ?",
+        (now, watch_id),
+    )
+
+
+def record_watch_failure(conn: sqlite3.Connection, watch_id: int, error: str) -> int:
+    conn.execute(
+        "UPDATE watches SET last_error = ?,"
+        " consecutive_failures = consecutive_failures + 1 WHERE id = ?",
+        (error, watch_id),
+    )
+    row = conn.execute(
+        "SELECT consecutive_failures FROM watches WHERE id = ?", (watch_id,)
+    ).fetchone()
+    return int(row["consecutive_failures"]) if row is not None else 0
+
+
+def known_asins(conn: sqlite3.Connection) -> set[str]:
+    return {str(row["asin"]) for row in conn.execute("SELECT asin FROM titles").fetchall()}
+
+
+def insert_title(
+    conn: sqlite3.Connection,
+    info: ProductInfo,
+    *,
+    watch_id: int,
+    state: str,
+    abs_item_id: str | None,
+    notified_at: str | None,
+    now: str,
+) -> bool:
+    cur = conn.execute(
+        "INSERT OR IGNORE INTO titles (asin, watch_id, title, subtitle, authors, series_name,"
+        " series_asin, sequence, language, release_date, is_preorder, cover_url, audible_url,"
+        " state, abs_item_id, first_seen_at, updated_at, notified_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            info.asin,
+            watch_id,
+            info.title,
+            info.subtitle,
+            json.dumps(list(info.authors)),
+            info.series_name,
+            info.series_asin,
+            info.sequence,
+            info.language,
+            info.release_date,
+            int(info.is_preorder),
+            info.cover_url,
+            info.audible_url,
+            state,
+            abs_item_id,
+            now,
+            now,
+            notified_at,
+        ),
+    )
+    return cur.rowcount == 1
+
+
+def get_title(conn: sqlite3.Connection, asin: str) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM titles WHERE asin = ?", (asin,)).fetchone()
+
+
+def list_titles(conn: sqlite3.Connection, state: str | None = None) -> list[sqlite3.Row]:
+    if state is None:
+        return list(
+            conn.execute(
+                "SELECT * FROM titles"
+                " ORDER BY COALESCE(release_date, '') DESC, first_seen_at DESC, title"
+            ).fetchall()
+        )
+    return list(
+        conn.execute(
+            "SELECT * FROM titles WHERE state = ?"
+            " ORDER BY COALESCE(release_date, '') DESC, first_seen_at DESC, title",
+            (state,),
+        ).fetchall()
+    )
+
+
+def title_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    counts = {state: 0 for state in VALID_STATES}
+    for row in conn.execute("SELECT state, COUNT(*) AS n FROM titles GROUP BY state").fetchall():
+        state = str(row["state"])
+        if state in counts:
+            counts[state] = int(row["n"])
+    return counts
+
+
+def titles_to_reconcile(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return list(
+        conn.execute(
+            "SELECT * FROM titles WHERE state IN ('new', 'reserved', 'bought') ORDER BY asin"
+        ).fetchall()
+    )
+
+
+def reserve_title(conn: sqlite3.Connection, asin: str, username: str, now: str) -> ReserveResult:
+    cur = conn.execute(
+        "UPDATE titles SET state = 'reserved', reserved_by = ?, reserved_at = ?, updated_at = ?"
+        " WHERE asin = ? AND state = 'new'",
+        (username, now, now, asin),
+    )
+    if cur.rowcount == 1:
+        return ReserveResult("reserved", username)
+    row = conn.execute("SELECT state, reserved_by FROM titles WHERE asin = ?", (asin,)).fetchone()
+    if row is None:
+        return ReserveResult("missing")
+    if row["state"] == "reserved":
+        return ReserveResult("conflict", row["reserved_by"])
+    return ReserveResult(str(row["state"]))
+
+
+def release_title(conn: sqlite3.Connection, asin: str, username: str, now: str) -> bool:
+    cur = conn.execute(
+        "UPDATE titles SET state = 'new', reserved_by = NULL, reserved_at = NULL, updated_at = ?"
+        " WHERE asin = ? AND state = 'reserved' AND reserved_by = ?",
+        (now, asin, username),
+    )
+    return cur.rowcount == 1
+
+
+def mark_bought(conn: sqlite3.Connection, asin: str, username: str, now: str) -> bool:
+    cur = conn.execute(
+        "UPDATE titles SET state = 'bought', bought_by = ?, bought_at = ?, reserved_by = NULL,"
+        " reserved_at = NULL, updated_at = ?"
+        " WHERE asin = ? AND state = 'reserved' AND reserved_by = ?",
+        (username, now, now, asin, username),
+    )
+    return cur.rowcount == 1
+
+
+def ignore_title(conn: sqlite3.Connection, asin: str, username: str, now: str) -> bool:
+    cur = conn.execute(
+        "UPDATE titles SET state = 'ignored', ignored_by = ?, ignored_at = ?, updated_at = ?"
+        " WHERE asin = ? AND state = 'new'",
+        (username, now, now, asin),
+    )
+    return cur.rowcount == 1
+
+
+def mark_present(conn: sqlite3.Connection, asin: str, abs_item_id: str, now: str) -> bool:
+    """Mark a title as present in Audiobookshelf.
+
+    Returns True when this call moved an existing title to present. Titles that were
+    already present only get their item id refreshed and stay notified.
+    """
+    row = conn.execute("SELECT state FROM titles WHERE asin = ?", (asin,)).fetchone()
+    if row is None:
+        return False
+    state = str(row["state"])
+    if state == "present":
+        conn.execute(
+            "UPDATE titles SET abs_item_id = ?, updated_at = ?"
+            " WHERE asin = ? AND (abs_item_id IS NULL OR abs_item_id != ?)",
+            (abs_item_id, now, asin, abs_item_id),
+        )
+        return False
+    if state not in ("new", "reserved", "bought"):
+        return False
+    conn.execute(
+        "UPDATE titles SET state = 'present', abs_item_id = ?, reserved_by = NULL,"
+        " reserved_at = NULL, updated_at = ?, notified_at = NULL WHERE asin = ?",
+        (abs_item_id, now, asin),
+    )
+    return True
+
+
+def pending_new_titles(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return list(
+        conn.execute(
+            "SELECT * FROM titles WHERE state = 'new' AND notified_at IS NULL"
+            " ORDER BY release_date, title"
+        ).fetchall()
+    )
+
+
+def pending_arrived_titles(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return list(
+        conn.execute(
+            "SELECT * FROM titles WHERE state = 'present' AND notified_at IS NULL"
+            " ORDER BY updated_at, title"
+        ).fetchall()
+    )
+
+
+def mark_notified(conn: sqlite3.Connection, now: str) -> None:
+    conn.execute(
+        "UPDATE titles SET notified_at = ?"
+        " WHERE notified_at IS NULL AND state IN ('new', 'present')",
+        (now,),
+    )
+
+
+def meta_get(conn: sqlite3.Connection, key: str) -> str:
+    row = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+    if row is None:
+        return META_DEFAULTS.get(key, "")
+    return str(row["value"])
+
+
+def meta_set(conn: sqlite3.Connection, key: str, value: str) -> None:
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES (?, ?)"
+        " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (key, value),
+    )
+
+
+def all_meta(conn: sqlite3.Connection) -> dict[str, Any]:
+    meta = dict(META_DEFAULTS)
+    for row in conn.execute("SELECT key, value FROM meta").fetchall():
+        meta[str(row["key"])] = str(row["value"])
+    return meta

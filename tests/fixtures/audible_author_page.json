@@ -1,0 +1,45 @@
+{
+  "total_results": 3,
+  "products": [
+    {
+      "asin": "B0HX65SMFS",
+      "title": "Poirot: Twelve New Mysteries",
+      "language": "english",
+      "release_date": "2027-09-21",
+      "issue_date": "2027-09-21",
+      "authors": [
+        {"name": "Agatha Christie"},
+        {"name": "Malorie Blackman"},
+        {"name": "Jane Casey"}
+      ],
+      "series": [
+        {"asin": "B016JA3BL4", "sequence": "", "title": "A Hercule Poirot Mystery"}
+      ],
+      "product_images": {
+        "500": "https://m.media-amazon.com/images/I/41IagjpxDtL._SL500_.jpg"
+      }
+    },
+    {
+      "asin": "B0HSP98T1N",
+      "title": "Primal Hunter 11: Ein LitRPG-Abenteuer (German Edition)",
+      "language": "german",
+      "release_date": "2026-11-23",
+      "issue_date": "2026-11-23",
+      "authors": [{"asin": "B09MV5DTRC", "name": "Zogarth"}],
+      "series": [{"asin": "B0F7587KQG", "sequence": "11", "title": "Primal Hunter"}]
+    },
+    {
+      "asin": "B00CHRIST1",
+      "title": "Mord im Orient-Express",
+      "subtitle": "Ein Fall für Hercule Poirot",
+      "language": "german",
+      "release_date": "2026-10-01",
+      "issue_date": "2026-10-01",
+      "authors": [{"asin": "B000APENBC", "name": "Agatha Christie"}],
+      "series": [{"asin": "B016JA3BL4", "sequence": "1", "title": "Hercule Poirot"}],
+      "product_images": {
+        "500": "https://m.media-amazon.com/images/I/mord.jpg"
+      }
+    }
+  ]
+}

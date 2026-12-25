@@ -1,0 +1,51 @@
+{
+  "total": 4,
+  "results": [
+    {
+      "id": "item-1",
+      "media": {
+        "metadata": {
+          "asin": "B0HSP98T1N",
+          "title": "Primal Hunter 11: Ein LitRPG-Abenteuer (German Edition)",
+          "authorName": "Zogarth",
+          "language": "German",
+          "seriesName": "Primal Hunter #11"
+        }
+      }
+    },
+    {
+      "id": "item-2",
+      "media": {
+        "metadata": {
+          "asin": null,
+          "title": "Mord im Orient-Express (Unabridged)",
+          "authorName": "Agatha Christie",
+          "authors": [{"name": "Agatha Christie"}],
+          "language": "German"
+        }
+      }
+    },
+    {
+      "id": "item-3",
+      "media": {
+        "metadata": {
+          "asin": null,
+          "title": "Bücher der Nacht",
+          "authorName": "Ruggero Leò - Übersetzer, Matt Dinniman",
+          "language": "German"
+        }
+      }
+    },
+    {
+      "id": "item-4",
+      "media": {
+        "metadata": {
+          "asin": "B0OTHER001",
+          "title": "Primal Hunter: English Edition",
+          "authorName": "Zogarth",
+          "language": "English"
+        }
+      }
+    }
+  ]
+}

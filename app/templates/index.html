@@ -1,0 +1,149 @@
+{% extends "base.html" %}
+{% block content %}
+{% if flash %}
+<p class="flash {{ flash.level }}">{{ flash.message }}</p>
+{% endif %}
+
+<nav class="tabs" aria-label="Filter by status">
+  {% for tab in tabs %}
+  <a href="{{ '/' if tab.key is none else '/?state=' ~ tab.key }}"
+     class="{{ 'active' if tab.key == selected_state else '' }}">{{ tab.label }}
+    <span class="count">{{ tab.count }}</span></a>
+  {% endfor %}
+</nav>
+
+{% if not titles %}
+<p class="empty">No titles in this view.</p>
+{% endif %}
+
+<div class="titles">
+  {% for t in titles %}
+  <article class="title">
+    {% if t.cover_url %}
+    <img class="cover" src="{{ t.cover_url }}" alt="" loading="lazy" referrerpolicy="no-referrer">
+    {% endif %}
+    <div class="title-body">
+      <h3>{{ t.title }}{% if t.subtitle %} / {{ t.subtitle }}{% endif %}</h3>
+      <p class="meta">
+        {{ t.authors|join(', ') }}
+        {% if t.series_name %} / {{ t.series_name }}{% if t.sequence %} #{{ t.sequence }}{% endif %}{% endif %}
+        {% if t.language %} / {{ t.language }}{% endif %}
+        {% if t.release_date %} / Release {{ t.release_date }}{% endif %}
+        {% if t.is_preorder %} / preorder{% endif %}
+      </p>
+      <p class="status">
+        Status: <strong>{{ t.state_label }}</strong>
+        {% if t.reserved_by %} / reserved by {{ t.reserved_by }}{% endif %}
+        {% if t.bought_by %} / bought by {{ t.bought_by }}{% endif %}
+        {% if t.ignored_by %} / ignored by {{ t.ignored_by }}{% endif %}
+      </p>
+      <div class="actions">
+        <a href="{{ t.audible_url }}" rel="noopener noreferrer">Open on Audible</a>
+        {% if t.abs_url %}
+        <a href="{{ t.abs_url }}" rel="noopener noreferrer">Open in Audiobookshelf</a>
+        {% endif %}
+        {% if t.can_reserve %}
+        <form method="post" action="/titles/{{ t.asin }}/reserve">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="state" value="{{ selected_state or '' }}">
+          <button type="submit">Reserve (I'll buy it)</button>
+        </form>
+        {% endif %}
+        {% if t.can_release %}
+        <form method="post" action="/titles/{{ t.asin }}/release">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="state" value="{{ selected_state or '' }}">
+          <button type="submit">Release reservation</button>
+        </form>
+        <form method="post" action="/titles/{{ t.asin }}/bought">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="state" value="{{ selected_state or '' }}">
+          <button type="submit">Mark as bought</button>
+        </form>
+        {% endif %}
+        {% if t.can_ignore %}
+        <form method="post" action="/titles/{{ t.asin }}/ignore">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="state" value="{{ selected_state or '' }}">
+          <button type="submit" class="secondary">Ignore</button>
+        </form>
+        {% endif %}
+      </div>
+    </div>
+  </article>
+  {% endfor %}
+</div>
+
+<section id="watches">
+  <h2>Watches</h2>
+  {% if not watches %}
+  <p class="empty">No watches yet.</p>
+  {% endif %}
+  {% if watches %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+      <tr>
+        <th>Type</th><th>Name</th><th>ASIN</th><th>Region</th><th>Languages</th>
+        <th>State</th><th>Last scan</th><th>Last error</th><th></th>
+      </tr>
+      </thead>
+      <tbody>
+      {% for w in watches %}
+      <tr>
+        <td>{{ w.kind_label }}</td>
+        <td>{{ w.name }}</td>
+        <td>{{ w.asin or 'name match' }}</td>
+        <td>{{ w.region }}</td>
+        <td>{{ w.languages_display }}</td>
+        <td>{{ 'Active' if w.active else 'Paused' }}</td>
+        <td>{{ w.last_scan_at or 'never' }}</td>
+        <td class="error">{{ w.last_error or '' }}</td>
+        <td class="row-actions">
+          <form method="post" action="/watches/{{ w.id }}/toggle">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <button type="submit" class="secondary">{{ 'Pause' if w.active else 'Resume' }}</button>
+          </form>
+          <form method="post" action="/watches/{{ w.id }}/delete">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <button type="submit" class="danger">Delete</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+
+  <h2>Add a watch</h2>
+  <form method="post" action="/watches" class="watch-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Type
+      <select name="kind">
+        <option value="author">Author</option>
+        <option value="series">Series</option>
+      </select>
+    </label>
+    <label>Name
+      <input name="name" required maxlength="200">
+    </label>
+    <label>Audible ASIN
+      <input name="asin" maxlength="10" pattern="[A-Za-z0-9]{10}" placeholder="optional for authors">
+    </label>
+    <label>Region
+      <input name="region" value="{{ default_region }}" maxlength="8" size="4">
+    </label>
+    <label>Languages
+      <input name="languages" value="{{ default_languages }}" maxlength="100">
+    </label>
+    <button type="submit">Add watch</button>
+  </form>
+  <p class="hint">
+    A series watch needs the ASIN of the series. Author watches can use the author ASIN; without
+    it, matching falls back to the author name. New watches start with the current catalogue as
+    baseline, so only later releases and preorders are reported. Deleting a watch also removes
+    its titles.
+  </p>
+</section>
+{% endblock %}

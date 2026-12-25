@@ -1,0 +1,74 @@
+from __future__ import annotations
+
+import base64
+import json
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+import pytest
+from fastapi.testclient import TestClient
+from itsdangerous import TimestampSigner
+
+from app.config import Settings
+from app.main import create_app
+
+
+@pytest.fixture
+def settings(tmp_path) -> Settings:
+    return Settings(
+        public_url="https://watchlist.example.com",
+        secret_key="test-secret-key-1234567890",
+        database_path=str(tmp_path / "watchlist.db"),
+        audible_region="de",
+        audible_languages="german,english",
+        audible_max_pages=2,
+        audible_retry_backoff=0.0,
+        abs_base_url="",
+        abs_api_key="",
+        abs_library="",
+        smtp_host="",
+        smtp_port=587,
+        smtp_user="",
+        smtp_password="",
+        smtp_from="",
+        mail_to="",
+        oidc_issuer="",
+        oidc_client_id="",
+        oidc_client_secret="",
+        scan_enabled=False,
+        session_cookie_secure=False,
+    )
+
+
+def session_cookie(secret_key: str, data: dict) -> str:
+    payload = base64.b64encode(json.dumps(data).encode("utf-8")).decode("utf-8")
+    return TimestampSigner(secret_key).sign(payload).decode("utf-8")
+
+
+def set_session(
+    client: TestClient, settings: Settings, *, user: str, csrf: str = "test-csrf-token"
+) -> None:
+    client.cookies.clear()
+    client.cookies.set(
+        "watchlist_session",
+        session_cookie(settings.secret_key, {"user": user, "csrf": csrf}),
+        domain="testserver.local",
+    )
+
+
+@contextmanager
+def client_for(
+    settings: Settings,
+    *,
+    user: str | None = None,
+    csrf: str = "test-csrf-token",
+) -> Iterator[TestClient]:
+    app = create_app(settings)
+    with TestClient(app) as client:
+        if user is not None:
+            client.cookies.set(
+                "watchlist_session",
+                session_cookie(settings.secret_key, {"user": user, "csrf": csrf}),
+                domain="testserver.local",
+            )
+        yield client

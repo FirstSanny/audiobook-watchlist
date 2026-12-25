@@ -1,0 +1,16 @@
+{
+  "product": {
+    "asin": "B0TEST0001",
+    "title": "Primal Hunter 12: Ein LitRPG-Abenteuer (German Edition)",
+    "subtitle": "Teil 12",
+    "language": "german",
+    "release_date": "2027-03-01",
+    "issue_date": "2027-03-01",
+    "authors": [{"asin": "B09MV5DTRC", "name": "Zogarth"}],
+    "series": [{"asin": "B0F7587KQG", "sequence": "12", "title": "Primal Hunter"}],
+    "product_images": {
+      "500": "https://m.media-amazon.com/images/I/cover.jpg"
+    }
+  },
+  "response_groups": "contributors,series"
+}

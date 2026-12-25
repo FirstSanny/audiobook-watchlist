@@ -1,0 +1,32 @@
+{
+  "total_results": 3,
+  "products": [
+    {
+      "asin": "B0TEST0001",
+      "title": "Primal Hunter 12: Ein LitRPG-Abenteuer (German Edition)",
+      "language": "german",
+      "release_date": "2027-03-01",
+      "issue_date": "2027-03-01",
+      "authors": [{"asin": "B09MV5DTRC", "name": "Zogarth"}],
+      "series": [{"asin": "B0F7587KQG", "sequence": "12", "title": "Primal Hunter"}]
+    },
+    {
+      "asin": "B0HSP98T1N",
+      "title": "Primal Hunter 11: Ein LitRPG-Abenteuer (German Edition)",
+      "language": "german",
+      "release_date": "2026-11-23",
+      "issue_date": "2026-11-23",
+      "authors": [{"asin": "B09MV5DTRC", "name": "Zogarth"}],
+      "series": [{"asin": "B0F7587KQG", "sequence": "11", "title": "Primal Hunter"}]
+    },
+    {
+      "asin": "B0OTHER001",
+      "title": "Primal Hunter: English Edition",
+      "language": "english",
+      "release_date": "2027-01-10",
+      "issue_date": "2027-01-10",
+      "authors": [{"asin": "B09MV5DTRC", "name": "Zogarth"}],
+      "series": [{"asin": "B0OTHER001", "sequence": "1", "title": "Primal Hunter"}]
+    }
+  ]
+}

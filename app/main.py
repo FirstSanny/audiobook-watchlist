@@ -1,0 +1,465 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs
+from zoneinfo import ZoneInfo
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.middleware.sessions import SessionMiddleware
+
+from . import db
+from .auth import create_oauth, csrf_matches, new_csrf_token
+from .config import Settings, parse_language_list
+from .scanner import run_scan
+
+logger = logging.getLogger(__name__)
+
+PUBLIC_PATHS = frozenset({"/healthz", "/auth/login", "/auth/callback"})
+STATUS_TABS = ("new", "reserved", "bought", "present", "ignored")
+STATE_LABELS = {
+    "new": "New",
+    "reserved": "Reserved",
+    "bought": "Bought",
+    "present": "Present",
+    "ignored": "Ignored",
+}
+_ASIN_RE = re.compile(r"^[A-Z0-9]{10}$")
+_REGION_RE = re.compile(r"^[a-z0-9-]{2,8}$")
+_LANGUAGE_TOKEN_RE = re.compile(r"^[a-z0-9][a-z0-9 -]*$")
+_WATCH_KINDS = frozenset({"author", "series"})
+
+
+class LoginRequiredMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next: Any) -> Any:
+        path = request.url.path
+        if path in PUBLIC_PATHS or path.startswith("/static/"):
+            return await call_next(request)
+        if not request.session.get("user"):
+            return RedirectResponse("/auth/login", status_code=302)
+        return await call_next(request)
+
+
+def next_scan_datetime(now: datetime, scan_time: str, timezone_name: str) -> datetime:
+    tz = ZoneInfo(timezone_name)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
+    local_now = now.astimezone(tz)
+    hour_text, minute_text = scan_time.split(":", 1)
+    target = local_now.replace(
+        hour=int(hour_text), minute=int(minute_text), second=0, microsecond=0
+    )
+    if target <= local_now:
+        target += timedelta(days=1)
+    return target
+
+
+async def _scheduler_loop(settings: Settings, stop_event: asyncio.Event) -> None:
+    while not stop_event.is_set():
+        now = datetime.now(UTC)
+        target = next_scan_datetime(now, settings.scan_time, settings.scan_timezone)
+        delay = max(0.0, (target - now).total_seconds())
+        logger.info("Next scan scheduled at %s", target.isoformat())
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=delay)
+            return
+        except TimeoutError:
+            pass
+        try:
+            report = await asyncio.to_thread(run_scan, settings)
+            logger.info("Scheduled scan finished: %s", report.summary())
+        except Exception:
+            logger.exception("Scheduled scan failed unexpectedly")
+
+
+async def read_form(request: Request) -> dict[str, str]:
+    body = await request.body()
+    if len(body) > 65536:
+        raise HTTPException(status_code=413, detail="Form body too large")
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError:
+        raise HTTPException(status_code=400, detail="Invalid form encoding") from None
+    try:
+        parsed = parse_qs(text, keep_blank_values=True, max_num_fields=50)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid form data") from None
+    return {key: values[0] for key, values in parsed.items() if values}
+
+
+def _flash(request: Request, message: str, level: str = "info") -> None:
+    request.session["flash"] = {"message": message, "level": level}
+
+
+def _csrf_for(request: Request) -> str:
+    token = request.session.get("csrf")
+    if not isinstance(token, str) or not token:
+        token = new_csrf_token()
+        request.session["csrf"] = token
+    return token
+
+
+async def _read_form_and_csrf(request: Request) -> dict[str, str]:
+    form = await read_form(request)
+    if not csrf_matches(request, form.get("csrf", "")):
+        raise HTTPException(status_code=400, detail="Invalid CSRF token")
+    return form
+
+
+def _redirect_back(form: dict[str, str]) -> RedirectResponse:
+    state = form.get("state") or ""
+    target = f"/?state={state}" if state in STATUS_TABS else "/"
+    return RedirectResponse(target, status_code=303)
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or Settings()
+    templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
+    static_dir = Path(__file__).parent / "static"
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> Any:
+        db.init_db(settings.database_path)
+        stop_event = asyncio.Event()
+        task: asyncio.Task[None] | None = None
+        if settings.scan_enabled:
+            logger.info(
+                "Scan scheduler enabled: daily at %s (%s)",
+                settings.scan_time,
+                settings.scan_timezone,
+            )
+            task = asyncio.create_task(_scheduler_loop(settings, stop_event))
+        try:
+            yield
+        finally:
+            if task is not None:
+                stop_event.set()
+                await task
+
+    app = FastAPI(
+        title="Audiobook Watchlist",
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+    app.state.settings = settings
+    app.state.oauth = create_oauth(settings) if settings.oidc_configured else None
+    app.state.templates = templates
+    app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+    app.add_middleware(LoginRequiredMiddleware)
+    app.add_middleware(
+        SessionMiddleware,
+        secret_key=settings.secret_key,
+        session_cookie="watchlist_session",
+        max_age=settings.session_max_age,
+        same_site="lax",
+        https_only=settings.session_cookie_secure,
+    )
+
+    @app.get("/healthz")
+    def healthz() -> JSONResponse:
+        try:
+            conn = db.connect(settings.database_path)
+            try:
+                conn.execute("SELECT 1").fetchone()
+            finally:
+                conn.close()
+        except Exception:
+            logger.exception("Health check failed")
+            return JSONResponse({"status": "error"}, status_code=503)
+        return JSONResponse({"status": "ok"})
+
+    @app.get("/auth/login")
+    async def auth_login(request: Request) -> Any:
+        oauth = request.app.state.oauth
+        if oauth is None:
+            return PlainTextResponse("OIDC is not configured.", status_code=503)
+        return await oauth.oidc.authorize_redirect(request, settings.callback_url)
+
+    @app.get("/auth/callback")
+    async def auth_callback(request: Request) -> Any:
+        oauth = request.app.state.oauth
+        if oauth is None:
+            return PlainTextResponse("OIDC is not configured.", status_code=503)
+        try:
+            token = await oauth.oidc.authorize_access_token(
+                request, redirect_uri=settings.callback_url
+            )
+        except Exception:
+            logger.exception("OIDC callback failed")
+            return PlainTextResponse("Login failed.", status_code=400)
+        userinfo = token.get("userinfo") if isinstance(token, dict) else None
+        if not isinstance(userinfo, dict):
+            try:
+                userinfo = await oauth.oidc.userinfo(token=token)
+            except Exception:
+                logger.exception("OIDC userinfo request failed")
+                return PlainTextResponse("Login failed.", status_code=400)
+        claim = settings.oidc_username_claim
+        username = str(userinfo.get(claim) or "").strip() if isinstance(userinfo, dict) else ""
+        if not username:
+            logger.warning("OIDC callback: username claim %s is missing", claim)
+            return PlainTextResponse("Login failed: username claim missing.", status_code=403)
+        request.session.clear()
+        request.session["user"] = username
+        request.session["csrf"] = new_csrf_token()
+        return RedirectResponse("/", status_code=303)
+
+    @app.post("/auth/logout")
+    async def auth_logout(request: Request) -> RedirectResponse:
+        await _read_form_and_csrf(request)
+        request.session.clear()
+        return RedirectResponse("/", status_code=303)
+
+    @app.get("/", response_class=HTMLResponse)
+    def index(request: Request, state: str | None = None) -> HTMLResponse:
+        selected = state if state in STATUS_TABS else None
+        csrf = _csrf_for(request)
+        current_user = str(request.session.get("user") or "")
+        conn = db.connect(settings.database_path)
+        try:
+            rows = db.list_titles(conn, selected)
+            counts = db.title_counts(conn)
+            watches = db.list_watches(conn)
+            meta = db.all_meta(conn)
+        finally:
+            conn.close()
+        tabs: list[dict[str, Any]] = [{"key": None, "label": "All", "count": sum(counts.values())}]
+        tabs.extend(
+            {"key": key, "label": STATE_LABELS[key], "count": counts.get(key, 0)}
+            for key in STATUS_TABS
+        )
+        context = {
+            "request": request,
+            "user": current_user,
+            "csrf": csrf,
+            "tabs": tabs,
+            "selected_state": selected,
+            "titles": [_title_view(row, current_user, settings) for row in rows],
+            "watches": [_watch_view(watch) for watch in watches],
+            "flash": request.session.pop("flash", None),
+            "meta": {
+                "last_scan_at": meta.get("last_scan_at") or "",
+                "last_scan_error": meta.get("last_scan_error") or "",
+                "last_mail_error": meta.get("last_mail_error") or "",
+                "last_digest_at": meta.get("last_digest_at") or "",
+            },
+            "default_region": settings.audible_region,
+            "default_languages": ",".join(sorted(parse_language_list(settings.audible_languages))),
+        }
+        return templates.TemplateResponse(request=request, name="index.html", context=context)
+
+    @app.post("/titles/{asin}/reserve")
+    async def reserve_title(request: Request, asin: str) -> RedirectResponse:
+        form = await _read_form_and_csrf(request)
+        username = str(request.session["user"])
+        conn = db.connect(settings.database_path)
+        try:
+            result = db.reserve_title(conn, asin.upper(), username, db.utc_now_iso())
+        finally:
+            conn.close()
+        if result.status == "missing":
+            raise HTTPException(status_code=404, detail="Title not found")
+        if result.status == "reserved":
+            _flash(request, "Title reserved for you.")
+        elif result.status == "conflict":
+            _flash(request, f"Already reserved by {result.reserved_by}.", "warning")
+        else:
+            _flash(request, f"Title cannot be reserved (state: {result.status}).", "warning")
+        return _redirect_back(form)
+
+    @app.post("/titles/{asin}/release")
+    async def release_title(request: Request, asin: str) -> RedirectResponse:
+        form = await _read_form_and_csrf(request)
+        username = str(request.session["user"])
+        conn = db.connect(settings.database_path)
+        try:
+            updated = db.release_title(conn, asin.upper(), username, db.utc_now_iso())
+        finally:
+            conn.close()
+        if updated:
+            _flash(request, "Reservation released.")
+        else:
+            _flash(
+                request,
+                "Only the user who reserved this title can release it.",
+                "warning",
+            )
+        return _redirect_back(form)
+
+    @app.post("/titles/{asin}/bought")
+    async def bought_title(request: Request, asin: str) -> RedirectResponse:
+        form = await _read_form_and_csrf(request)
+        username = str(request.session["user"])
+        conn = db.connect(settings.database_path)
+        try:
+            updated = db.mark_bought(conn, asin.upper(), username, db.utc_now_iso())
+        finally:
+            conn.close()
+        if updated:
+            _flash(request, "Marked as bought. Waiting for import into Audiobookshelf.")
+        else:
+            _flash(
+                request,
+                "Only the user who reserved this title can mark it as bought.",
+                "warning",
+            )
+        return _redirect_back(form)
+
+    @app.post("/titles/{asin}/ignore")
+    async def ignore_title(request: Request, asin: str) -> RedirectResponse:
+        form = await _read_form_and_csrf(request)
+        username = str(request.session["user"])
+        conn = db.connect(settings.database_path)
+        try:
+            updated = db.ignore_title(conn, asin.upper(), username, db.utc_now_iso())
+        finally:
+            conn.close()
+        if updated:
+            _flash(request, "Title ignored.")
+        else:
+            _flash(request, "Only new titles can be ignored.", "warning")
+        return _redirect_back(form)
+
+    @app.post("/watches")
+    async def create_watch_route(request: Request) -> RedirectResponse:
+        form = await _read_form_and_csrf(request)
+        kind = (form.get("kind") or "").strip().lower()
+        name = (form.get("name") or "").strip()
+        asin = (form.get("asin") or "").strip().upper()
+        region = (form.get("region") or settings.audible_region).strip().lower()
+        languages_raw = (form.get("languages") or settings.audible_languages).strip()
+
+        def warn(message: str) -> RedirectResponse:
+            _flash(request, message, "warning")
+            return RedirectResponse("/", status_code=303)
+
+        if kind not in _WATCH_KINDS:
+            return warn("Choose author or series.")
+        if not name or len(name) > 200:
+            return warn("Enter a name (at most 200 characters).")
+        if asin and not _ASIN_RE.fullmatch(asin):
+            return warn("ASIN must be 10 letters or digits.")
+        if kind == "series" and not asin:
+            return warn("A series watch needs the series ASIN.")
+        if not _REGION_RE.fullmatch(region):
+            return warn("Region must be a short code such as de, uk or us.")
+        tokens = []
+        for token in languages_raw.split(","):
+            cleaned = token.strip().lower()
+            if not cleaned:
+                continue
+            if len(cleaned) > 30 or not _LANGUAGE_TOKEN_RE.fullmatch(cleaned):
+                return warn("Languages must be comma-separated words such as german,english.")
+            tokens.append(cleaned)
+        if not tokens:
+            return warn("Enter at least one language.")
+        languages = ",".join(sorted(set(tokens)))
+        conn = db.connect(settings.database_path)
+        try:
+            db.create_watch(
+                conn,
+                kind=kind,
+                name=name,
+                asin=asin or None,
+                region=region,
+                languages=languages,
+                now=db.utc_now_iso(),
+            )
+        finally:
+            conn.close()
+        _flash(request, "Watch added.")
+        return RedirectResponse("/", status_code=303)
+
+    @app.post("/watches/{watch_id}/toggle")
+    async def toggle_watch(request: Request, watch_id: int) -> RedirectResponse:
+        await _read_form_and_csrf(request)
+        conn = db.connect(settings.database_path)
+        try:
+            watch = db.get_watch(conn, watch_id)
+            if watch is None:
+                _flash(request, "Watch not found.", "warning")
+            else:
+                new_active = not bool(watch["active"])
+                db.set_watch_active(conn, watch_id, new_active)
+                _flash(request, "Watch resumed." if new_active else "Watch paused.")
+        finally:
+            conn.close()
+        return RedirectResponse("/", status_code=303)
+
+    @app.post("/watches/{watch_id}/delete")
+    async def delete_watch(request: Request, watch_id: int) -> RedirectResponse:
+        await _read_form_and_csrf(request)
+        conn = db.connect(settings.database_path)
+        try:
+            deleted = db.delete_watch(conn, watch_id)
+        finally:
+            conn.close()
+        if deleted:
+            _flash(request, "Watch deleted, including its titles.")
+        else:
+            _flash(request, "Watch not found.", "warning")
+        return RedirectResponse("/", status_code=303)
+
+    return app
+
+
+def _title_view(row: Any, current_user: str, settings: Settings) -> dict[str, Any]:
+    try:
+        authors = json.loads(row["authors"] or "[]")
+    except (TypeError, ValueError):
+        authors = []
+    state = str(row["state"])
+    abs_url = None
+    if row["abs_item_id"] and settings.abs_base_url:
+        abs_url = f"{settings.abs_base_url}/item/{row['abs_item_id']}"
+    return {
+        "asin": row["asin"],
+        "title": row["title"],
+        "subtitle": row["subtitle"],
+        "authors": authors if isinstance(authors, list) else [],
+        "series_name": row["series_name"],
+        "sequence": row["sequence"],
+        "language": row["language"],
+        "release_date": row["release_date"],
+        "is_preorder": bool(row["is_preorder"]),
+        "cover_url": row["cover_url"],
+        "audible_url": row["audible_url"],
+        "state": state,
+        "state_label": STATE_LABELS.get(state, state),
+        "reserved_by": row["reserved_by"],
+        "bought_by": row["bought_by"],
+        "ignored_by": row["ignored_by"],
+        "abs_url": abs_url,
+        "can_reserve": state == "new",
+        "can_release": state == "reserved" and row["reserved_by"] == current_user,
+        "can_buy": state == "reserved" and row["reserved_by"] == current_user,
+        "can_ignore": state == "new",
+    }
+
+
+def _watch_view(row: Any) -> dict[str, Any]:
+    languages = sorted(parse_language_list(str(row["languages"])))
+    return {
+        "id": row["id"],
+        "kind": row["kind"],
+        "kind_label": "Author" if row["kind"] == "author" else "Series",
+        "name": row["name"],
+        "asin": row["asin"],
+        "region": row["region"],
+        "languages_display": ", ".join(languages),
+        "active": bool(row["active"]),
+        "last_scan_at": row["last_scan_at"],
+        "last_error": row["last_error"],
+    }
