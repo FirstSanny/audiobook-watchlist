@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -87,10 +88,20 @@ class Settings(BaseSettings):
     def _strip_trailing_slash(cls, value: str) -> str:
         return value.strip().rstrip("/")
 
-    @field_validator("audible_region", "scan_timezone")
+    @field_validator("audible_region")
     @classmethod
-    def _lowercase_code(cls, value: str) -> str:
+    def _lowercase_region(cls, value: str) -> str:
         return value.strip().lower()
+
+    @field_validator("scan_timezone")
+    @classmethod
+    def _valid_timezone(cls, value: str) -> str:
+        value = value.strip()
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError("SCAN_TIMEZONE must be an IANA timezone name such as UTC") from exc
+        return value
 
     @field_validator("scan_time")
     @classmethod
