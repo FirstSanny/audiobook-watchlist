@@ -1292,3 +1292,29 @@ def test_pwa_assets_are_public(settings: Settings) -> None:
         assert "offline" in offline.text.lower()
         favicon = client.get("/favicon.ico")
         assert favicon.content.startswith(b"\x89PNG")
+
+
+def test_header_menu_layout(settings: Settings) -> None:
+    db.init_db(settings.database_path)
+    conn = db.connect(settings.database_path)
+    try:
+        db.upsert_login(conn, "alice", db.utc_now_iso(), admin=True)
+    finally:
+        conn.close()
+    with client_for(settings, user="alice") as client:
+        page = client.get("/")
+        assert page.status_code == 200
+        text = page.text
+        assert 'aria-label="Menu"' in text
+        assert 'aria-label="Search"' in text
+        assert "/static/menu.js" in text
+        assert "search-menu" in text
+        assert "account-menu" in text
+        nav = text.split('<nav class="site-nav"', 1)[1].split("</nav>", 1)[0]
+        for label in ("New", "Discover", "Watched", "Listening", "Lists"):
+            assert f">{label}</a>" in nav
+        assert "Settings" not in nav
+        assert 'href="/settings"' in text
+        account_menu = text.split("account-menu", 1)[1]
+        assert "Log out" in account_menu
+        assert 'action="/auth/logout"' in account_menu

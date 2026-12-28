@@ -17,31 +17,67 @@
 </head>
 <body>
 <header class="site-header">
-  <div class="header-inner">
-    <a class="brand" href="/">Audiobook Watchlist</a>
-    <nav class="site-nav" aria-label="Main navigation">
+  <div class="header-top">
+    <div class="header-inner">
+      <a class="brand" href="/">Audiobook Watchlist</a>
+
+      <form class="search-form search-inline" method="get" action="/search" role="search">
+        <label class="visually-hidden" for="header-search">Search titles</label>
+        <input id="header-search" type="search" name="q" value="{{ q|default('') }}" placeholder="Search titles">
+        <button type="submit" class="button secondary">Search</button>
+      </form>
+
+      {% if user %}
+      <div class="header-account">
+        <span class="user-name">{{ user }}</span>
+        {% if is_admin %}<a class="header-link" href="/settings"{% if request.url.path == '/settings' %} aria-current="page"{% endif %}>Settings</a>{% endif %}
+        <form method="post" action="/auth/logout">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <button type="submit" class="link-button">Log out</button>
+        </form>
+      </div>
+      {% endif %}
+
+      <div class="header-tools">
+        <details class="menu search-menu">
+          <summary class="icon-button" aria-label="Search" title="Search">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><line x1="16.5" y1="16.5" x2="21" y2="21"></line></svg>
+          </summary>
+          <div class="menu-panel search-panel">
+            <form class="search-form" method="get" action="/search" role="search">
+              <label class="visually-hidden" for="header-search-mobile">Search titles</label>
+              <input id="header-search-mobile" type="search" name="q" value="{{ q|default('') }}" placeholder="Search titles">
+              <button type="submit" class="button primary">Search</button>
+            </form>
+          </div>
+        </details>
+        {% if user %}
+        <details class="menu account-menu">
+          <summary class="icon-button" aria-label="Menu" title="Menu">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"></line><line x1="4" y1="12" x2="20" y2="12"></line><line x1="4" y1="17" x2="20" y2="17"></line></svg>
+          </summary>
+          <div class="menu-panel account-panel">
+            <p class="menu-user">{{ user }}</p>
+            {% if is_admin %}<a class="menu-item" href="/settings"{% if request.url.path == '/settings' %} aria-current="page"{% endif %}>Settings</a>{% endif %}
+            <form method="post" action="/auth/logout">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <button type="submit" class="menu-item menu-button">Log out</button>
+            </form>
+          </div>
+        </details>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+  <nav class="site-nav" aria-label="Main navigation">
+    <div class="site-nav-inner">
       <a href="/" {% if request.url.path == '/' %}aria-current="page"{% endif %}>New</a>
       <a href="/discover" {% if request.url.path == '/discover' %}aria-current="page"{% endif %}>Discover</a>
       <a href="/watched" {% if request.url.path == '/watched' %}aria-current="page"{% endif %}>Watched</a>
       <a href="/history" {% if request.url.path == '/history' %}aria-current="page"{% endif %}>Listening</a>
       <a href="/lists" {% if request.url.path == '/lists' %}aria-current="page"{% endif %}>Lists</a>
-      {% if is_admin %}<a href="/settings" {% if request.url.path == '/settings' %}aria-current="page"{% endif %}>Settings</a>{% endif %}
-    </nav>
-    <form class="search-form" method="get" action="/search" role="search">
-      <label class="visually-hidden" for="header-search">Search titles</label>
-      <input id="header-search" type="search" name="q" value="{{ q|default('') }}" placeholder="Search titles">
-      <button type="submit" class="button secondary">Search</button>
-    </form>
-    {% if user %}
-    <div class="account">
-      <span class="user-name">{{ user }}</span>
-      <form method="post" action="/auth/logout">
-        <input type="hidden" name="csrf" value="{{ csrf }}">
-        <button type="submit" class="link-button">Log out</button>
-      </form>
     </div>
-    {% endif %}
-  </div>
+  </nav>
 </header>
 <main id="main">
   {% if flash %}
@@ -62,5 +98,6 @@
   {% if meta.last_push_error %}<span class="error">Push error: {{ meta.last_push_error }}</span>{% endif %}
 </footer>
 <script src="/static/pwa.js" defer></script>
+<script src="/static/menu.js" defer></script>
 </body>
 </html>
