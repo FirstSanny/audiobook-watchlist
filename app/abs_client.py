@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -170,3 +171,36 @@ class AbsClient:
                 break
             page += 1
         return items
+
+    def list_users(self) -> list[dict[str, Any]]:
+        data = self._get("/api/users")
+        users = data.get("users")
+        if not isinstance(users, list):
+            raise AbsError("Audiobookshelf response has no users list")
+        return [user for user in users if isinstance(user, dict)]
+
+    def user_sessions(
+        self, user_id: str, *, page: int = 0, items_per_page: int = 100
+    ) -> dict[str, Any]:
+        data = self._get(
+            f"/api/users/{quote(user_id, safe='')}/listening-sessions",
+            {"page": page, "itemsPerPage": items_per_page},
+        )
+        sessions = data.get("sessions")
+        if not isinstance(sessions, list):
+            raise AbsError("Audiobookshelf response has no sessions list")
+        return data
+
+    def cover(self, item_id: str) -> bytes | None:
+        path = f"/api/items/{quote(item_id, safe='')}/cover"
+        try:
+            response = self._client.get(path)
+        except httpx.HTTPError as exc:
+            raise AbsError(f"Audiobookshelf request failed: {exc}") from exc
+        if response.status_code == 404:
+            return None
+        if response.status_code != 200:
+            raise AbsError(f"Audiobookshelf returned HTTP {response.status_code} for {path}")
+        if not response.headers.get("content-type", "").lower().startswith("image/"):
+            return None
+        return response.content

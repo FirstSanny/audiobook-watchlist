@@ -9,10 +9,10 @@ from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, quote
+from urllib.parse import parse_qs, quote, urlencode
 from zoneinfo import ZoneInfo
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import (
     FileResponse,
     HTMLResponse,
@@ -28,6 +28,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import catalog, db
+from .abs_client import AbsClient, AbsError
 from .audible import ProductInfo
 from .auth import create_oauth, csrf_matches, new_csrf_token
 from .catalog import AudibleClientFactory, CatalogCache
@@ -72,6 +73,27 @@ _REGION_RE = re.compile(r"^[a-z0-9-]{2,8}$")
 _LANGUAGE_TOKEN_RE = re.compile(r"^[a-z0-9][a-z0-9 -]*$")
 _WATCH_KINDS = frozenset({"author", "narrator", "series"})
 _NUMBER_RE = re.compile(r"^\d+(?:\.\d+)?$")
+_ITEM_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+HISTORY_PAGE_SIZE = 50
+HISTORY_MAX_SESSIONS = 2000
+HISTORY_USERS_TTL = 300
+HISTORY_SESSIONS_TTL = 120
+HISTORY_RANGES = (
+    ("all", "All time"),
+    ("7", "Last 7 days"),
+    ("30", "Last 30 days"),
+    ("90", "Last 90 days"),
+    ("365", "Last 365 days"),
+)
+HISTORY_TYPES = (
+    ("all", "All types"),
+    ("book", "Books"),
+    ("podcast", "Podcasts"),
+)
+HISTORY_SORTS = (
+    ("newest", "Newest first"),
+    ("oldest", "Oldest first"),
+)
 
 
 class LoginRequiredMiddleware(BaseHTTPMiddleware):
@@ -376,10 +398,437 @@ def _find_follow_watch(
     )
 
 
+def _watch_fields(form: dict[str, str], active: Settings) -> tuple[dict[str, str] | None, str]:
+    kind = (form.get("kind") or "").strip().lower()
+    name = (form.get("name") or "").strip()
+    asin = (form.get("asin") or "").strip().upper()
+    region = (form.get("region") or active.audible_region).strip().lower()
+    languages_raw = (form.get("languages") or active.audible_languages).strip()
+    if kind not in _WATCH_KINDS:
+        return None, "Choose author, narrator or series."
+    if not name or len(name) > 200:
+        return None, "Enter a name (at most 200 characters)."
+    if asin and not _ASIN_RE.fullmatch(asin):
+        return None, "ASIN must be 10 letters or digits."
+    if kind == "series" and not asin:
+        return None, "A series watch needs the series ASIN."
+    if not _REGION_RE.fullmatch(region):
+        return None, "Region must be a short code such as de, uk or us."
+    tokens: list[str] = []
+    for token in languages_raw.split(","):
+        cleaned = token.strip().lower()
+        if not cleaned:
+            continue
+        if len(cleaned) > 30 or not _LANGUAGE_TOKEN_RE.fullmatch(cleaned):
+            return None, "Languages must be comma-separated words such as german,english."
+        tokens.append(cleaned)
+    if not tokens:
+        return None, "Enter at least one language."
+    return (
+        {
+            "kind": kind,
+            "name": name,
+            "asin": asin,
+            "region": region,
+            "languages": ",".join(sorted(set(tokens))),
+        },
+        "",
+    )
+
+
+def default_abs_factory(settings: Settings) -> AbsClient | None:
+    if not (settings.abs_base_url and settings.abs_api_key):
+        return None
+    return AbsClient(settings.abs_base_url, settings.abs_api_key, timeout=20.0)
+
+
+def _abs_client(request: Request, active: Settings) -> tuple[Any, bool]:
+    factory = getattr(request.app.state, "abs_factory", None)
+    if factory is None:
+        return None, False
+    client = factory(active)
+    if client is None:
+        return None, False
+    return client, bool(getattr(request.app.state, "abs_factory_owned", False))
+
+
+def _close_abs_client(client: Any, owned: bool) -> None:
+    if not owned or client is None:
+        return
+    close = getattr(client, "close", None)
+    if callable(close):
+        close()
+
+
+def _cached_abs_users(request: Request, client: Any, active: Settings) -> list[dict[str, Any]]:
+    cache = request.app.state.history_cache
+    key = ("abs_users", active.abs_base_url)
+    cached = cache.get(key, HISTORY_USERS_TTL)
+    if isinstance(cached, list):
+        return cached
+    users = client.list_users()
+    if not isinstance(users, list):
+        raise AbsError("Audiobookshelf users response is invalid")
+    cache.set(key, users, HISTORY_USERS_TTL)
+    return users
+
+
+def resolve_abs_user(
+    conn: Any, settings: Settings, request: Request
+) -> tuple[dict[str, Any] | None, str]:
+    """Match the signed-in watchlist user to an Audiobookshelf user.
+
+    Email wins over username. Returns ``(user, reason)`` where reason is one of
+    ``ok``, ``not_configured``, ``unavailable`` or ``unmapped``.
+    """
+    active = db.effective_settings(conn, settings)
+    client, owned = _abs_client(request, active)
+    if client is None:
+        return None, "not_configured"
+    try:
+        users = _cached_abs_users(request, client, active)
+    except AbsError:
+        return None, "unavailable"
+    finally:
+        _close_abs_client(client, owned)
+    email = str(request.session.get("email") or "").strip()
+    username = str(request.session.get("user") or "").strip()
+    if email:
+        wanted_email = email.casefold()
+        for user in users:
+            other = str(user.get("email") or "").strip()
+            if other and other.casefold() == wanted_email:
+                return user, "ok"
+    if username:
+        wanted_name = username.casefold()
+        for user in users:
+            other = str(user.get("username") or "").strip()
+            if other and other.casefold() == wanted_name:
+                return user, "ok"
+    return None, "unmapped"
+
+
+def _fetch_abs_sessions(client: Any, user_id: str) -> list[dict[str, Any]]:
+    sessions: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    page = 0
+    page_size = 100
+    max_pages = (HISTORY_MAX_SESSIONS + page_size - 1) // page_size
+    while page < max_pages and len(sessions) < HISTORY_MAX_SESSIONS:
+        data = client.user_sessions(user_id, page=page, items_per_page=page_size)
+        batch = data.get("sessions") if isinstance(data, dict) else None
+        if not isinstance(batch, list):
+            raise AbsError("Audiobookshelf sessions response has no sessions list")
+        for item in batch:
+            if not isinstance(item, dict):
+                continue
+            session_id = str(item.get("id") or "")
+            if session_id:
+                if session_id in seen:
+                    continue
+                seen.add(session_id)
+            sessions.append(dict(item))
+        if not batch:
+            break
+        page += 1
+        num_pages = data.get("numPages")
+        if isinstance(num_pages, int) and page >= num_pages:
+            break
+        total = data.get("total")
+        if isinstance(total, int) and len(sessions) >= total:
+            break
+        if not isinstance(total, int) and len(batch) < page_size:
+            break
+    return sessions[:HISTORY_MAX_SESSIONS]
+
+
+def _load_history_sessions(
+    request: Request, active: Settings, user_id: str
+) -> list[dict[str, Any]]:
+    cache = request.app.state.history_cache
+    key = ("abs_sessions", active.abs_base_url, user_id)
+    cached = cache.get(key, HISTORY_SESSIONS_TTL)
+    if isinstance(cached, list):
+        return cached
+    client, owned = _abs_client(request, active)
+    if client is None:
+        raise AbsError("Audiobookshelf is not configured")
+    try:
+        sessions = _fetch_abs_sessions(client, user_id)
+    finally:
+        _close_abs_client(client, owned)
+    cache.set(key, sessions, HISTORY_SESSIONS_TTL)
+    return sessions
+
+
+def _session_metadata(session: dict[str, Any]) -> dict[str, Any]:
+    meta = session.get("mediaMetadata")
+    return meta if isinstance(meta, dict) else {}
+
+
+def _session_title(session: dict[str, Any]) -> str:
+    meta = _session_metadata(session)
+    title = str(session.get("displayTitle") or meta.get("title") or "").strip()
+    return title or "Untitled"
+
+
+def _session_author_names(session: dict[str, Any]) -> list[str]:
+    raw = _session_metadata(session).get("authors")
+    names: list[str] = []
+    if isinstance(raw, list):
+        for author in raw:
+            if isinstance(author, dict):
+                name = str(author.get("name") or "").strip()
+            else:
+                name = str(author or "").strip()
+            if name:
+                names.append(name)
+    return names
+
+
+def _session_author_text(session: dict[str, Any]) -> str:
+    display = str(session.get("displayAuthor") or "").strip()
+    if display:
+        return display
+    return ", ".join(_session_author_names(session))
+
+
+def _session_narrators(session: dict[str, Any]) -> list[str]:
+    raw = _session_metadata(session).get("narrators")
+    names: list[str] = []
+    if isinstance(raw, list):
+        for narrator in raw:
+            if isinstance(narrator, dict):
+                name = str(narrator.get("name") or "").strip()
+            else:
+                name = str(narrator or "").strip()
+            if name:
+                names.append(name)
+    return names
+
+
+def _session_series(session: dict[str, Any]) -> list[tuple[str, str]]:
+    raw = _session_metadata(session).get("series")
+    entries: list[tuple[str, str]] = []
+    if isinstance(raw, list):
+        for entry in raw:
+            if not isinstance(entry, dict):
+                continue
+            name = str(entry.get("name") or "").strip()
+            sequence = str(entry.get("sequence") or "").strip()
+            if name or sequence:
+                entries.append((name, sequence))
+    return entries
+
+
+def _session_device_names(session: dict[str, Any]) -> list[str]:
+    info = session.get("deviceInfo")
+    if not isinstance(info, dict):
+        return []
+    names: list[str] = []
+    for key in ("clientName", "deviceName"):
+        name = str(info.get(key) or "").strip()
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def _session_device(session: dict[str, Any]) -> str:
+    names = _session_device_names(session)
+    return names[0] if names else ""
+
+
+def _session_media_type(session: dict[str, Any]) -> str:
+    value = session.get("mediaType")
+    if not value:
+        media = session.get("media")
+        if isinstance(media, dict):
+            value = media.get("mediaType")
+    return str(value or "book").strip().lower()
+
+
+def _session_started_at(session: dict[str, Any]) -> datetime | None:
+    started = session.get("startedAt")
+    stamp: float | None = None
+    if isinstance(started, bool) or started is None:
+        stamp = None
+    elif isinstance(started, (int, float)) and started > 0:
+        stamp = float(started)
+    elif isinstance(started, str) and started.strip():
+        try:
+            stamp = float(started.strip())
+        except ValueError:
+            stamp = None
+    if stamp is not None:
+        try:
+            return datetime.fromtimestamp(stamp / 1000.0, tz=UTC)
+        except (OverflowError, OSError, ValueError):
+            return None
+    date_text = str(session.get("date") or "").strip()
+    if date_text:
+        try:
+            return datetime.fromisoformat(date_text[:10]).replace(tzinfo=UTC)
+        except ValueError:
+            return None
+    return None
+
+
+def _session_search_text(session: dict[str, Any]) -> str:
+    meta = _session_metadata(session)
+    parts = [
+        str(session.get("displayTitle") or ""),
+        str(meta.get("title") or ""),
+        str(meta.get("subtitle") or ""),
+        str(session.get("displayAuthor") or ""),
+        *_session_author_names(session),
+        *_session_narrators(session),
+        *(name for name, _sequence in _session_series(session)),
+        str(meta.get("asin") or ""),
+        str(meta.get("publisher") or ""),
+    ]
+    return " ".join(part for part in parts if part).casefold()
+
+
+def _history_cutoff(range_key: str, now: datetime) -> datetime | None:
+    if range_key == "all":
+        return None
+    try:
+        days = int(range_key)
+    except ValueError:
+        return None
+    if days <= 0:
+        return None
+    return now - timedelta(days=days)
+
+
+def _filter_history_sessions(
+    sessions: list[dict[str, Any]],
+    *,
+    query: str,
+    range_key: str,
+    type_key: str,
+    device: str,
+    now: datetime,
+) -> list[dict[str, Any]]:
+    tokens = [token.casefold() for token in query.split() if token]
+    cutoff = _history_cutoff(range_key, now)
+    filtered: list[dict[str, Any]] = []
+    for session in sessions:
+        if type_key != "all" and _session_media_type(session) != type_key:
+            continue
+        if device != "all" and device not in _session_device_names(session):
+            continue
+        if cutoff is not None:
+            started = _session_started_at(session)
+            if started is None or started < cutoff:
+                continue
+        if tokens:
+            haystack = _session_search_text(session)
+            if not all(token in haystack for token in tokens):
+                continue
+        filtered.append(session)
+    return filtered
+
+
+def _history_sort_key(session: dict[str, Any]) -> float:
+    started = _session_started_at(session)
+    return started.timestamp() if started is not None else 0.0
+
+
+def _sort_history_sessions(sessions: list[dict[str, Any]], sort_key: str) -> list[dict[str, Any]]:
+    return sorted(sessions, key=_history_sort_key, reverse=sort_key != "oldest")
+
+
+def _as_seconds(value: Any) -> float:
+    if value is None or isinstance(value, bool):
+        return 0.0
+    if isinstance(value, (int, float)):
+        return max(0.0, float(value))
+    try:
+        return max(0.0, float(str(value).strip()))
+    except ValueError:
+        return 0.0
+
+
+def _format_listen_time(seconds: float) -> str:
+    seconds = max(0.0, float(seconds))
+    if seconds <= 0:
+        return "0 min"
+    total_minutes = int(seconds // 60)
+    if total_minutes <= 0:
+        return "<1 min"
+    hours, minutes = divmod(total_minutes, 60)
+    if hours and minutes:
+        return f"{hours} h {minutes:02d} min"
+    if hours:
+        return f"{hours} h"
+    return f"{minutes} min"
+
+
+def _history_row_view(session: dict[str, Any]) -> dict[str, Any]:
+    title = _session_title(session)
+    meta = _session_metadata(session)
+    library_id = str(session.get("libraryItemId") or "").strip()
+    cover_path = str(session.get("coverPath") or "").strip()
+    has_cover = bool(library_id and cover_path and _ITEM_ID_RE.fullmatch(library_id))
+    started = _session_started_at(session)
+    if started is not None:
+        date_text = started.strftime("%Y-%m-%d %H:%M UTC")
+    else:
+        date_text = str(session.get("date") or "").strip()
+    time_seconds = _as_seconds(session.get("timeListening"))
+    start_seconds = _as_seconds(session.get("startTime"))
+    if start_seconds > 0:
+        progress_text = f"starts at {_format_listen_time(start_seconds)}"
+    else:
+        progress_text = "from the start"
+    series_text = ""
+    series = _session_series(session)
+    if series:
+        name, sequence = series[0]
+        series_text = name + (f" #{sequence}" if sequence else "")
+    return {
+        "id": str(session.get("id") or ""),
+        "title": title,
+        "author_text": _session_author_text(session),
+        "series_text": series_text,
+        "date_text": date_text,
+        "time_text": _format_listen_time(time_seconds),
+        "progress_text": progress_text,
+        "cover_letter": title[:1].upper() or "?",
+        "has_cover": has_cover,
+        "cover_url": f"/history/cover/{library_id}" if has_cover else "",
+        "media_type": _session_media_type(session),
+        "device": _session_device(session),
+        "asin": str(meta.get("asin") or "").strip(),
+    }
+
+
+def _history_title_key(session: dict[str, Any]) -> str:
+    library_id = str(session.get("libraryItemId") or "").strip()
+    if library_id:
+        return library_id
+    book_id = str(session.get("bookId") or "").strip()
+    if book_id:
+        return f"book:{book_id}"
+    return "title:" + _session_title(session).casefold()
+
+
+def _history_summary(sessions: list[dict[str, Any]]) -> str:
+    total_seconds = sum(_as_seconds(session.get("timeListening")) for session in sessions)
+    titles = {_history_title_key(session) for session in sessions}
+    return (
+        f"{_pluralize(len(sessions), 'session')} · "
+        f"{_format_listen_time(total_seconds)} listened · "
+        f"{_pluralize(len(titles), 'different title')}"
+    )
+
+
 def create_app(
     settings: Settings | None = None,
     *,
     audible_factory: AudibleClientFactory | None = None,
+    abs_factory: Any | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
     if not logging.getLogger().handlers:
@@ -419,6 +868,9 @@ def create_app(
     app.state.settings = settings
     app.state.oauth = create_oauth(settings) if settings.oidc_configured else None
     app.state.audible_factory = audible_factory
+    app.state.abs_factory = abs_factory or default_abs_factory
+    app.state.abs_factory_owned = abs_factory is None
+    app.state.history_cache = CatalogCache()
     app.state.catalog_cache = CatalogCache()
     app.state.templates = templates
     app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
@@ -513,6 +965,7 @@ def create_app(
             conn.close()
         request.session.clear()
         request.session["user"] = username
+        request.session["email"] = str(userinfo.get("email") or "").strip()
         request.session["role"] = role
         request.session["csrf"] = new_csrf_token()
         return RedirectResponse("/", status_code=303)
@@ -1183,59 +1636,101 @@ def create_app(
     async def create_watch_route(request: Request) -> RedirectResponse:
         form = await _read_form_and_csrf(request)
         target = _next_target(form, "/watched")
-        kind = (form.get("kind") or "").strip().lower()
-        name = (form.get("name") or "").strip()
-        asin = (form.get("asin") or "").strip().upper()
         conn = db.connect(settings.database_path)
         try:
             active = db.effective_settings(conn, settings)
-        finally:
-            conn.close()
-        region = (form.get("region") or active.audible_region).strip().lower()
-        languages_raw = (form.get("languages") or active.audible_languages).strip()
-
-        def warn(message: str) -> RedirectResponse:
-            _flash(request, message, "warning")
-            return RedirectResponse(target, status_code=303)
-
-        if kind not in _WATCH_KINDS:
-            return warn("Choose author, narrator or series.")
-        if not name or len(name) > 200:
-            return warn("Enter a name (at most 200 characters).")
-        if asin and not _ASIN_RE.fullmatch(asin):
-            return warn("ASIN must be 10 letters or digits.")
-        if kind == "series" and not asin:
-            return warn("A series watch needs the series ASIN.")
-        if not _REGION_RE.fullmatch(region):
-            return warn("Region must be a short code such as de, uk or us.")
-        tokens = []
-        for token in languages_raw.split(","):
-            cleaned = token.strip().lower()
-            if not cleaned:
-                continue
-            if len(cleaned) > 30 or not _LANGUAGE_TOKEN_RE.fullmatch(cleaned):
-                return warn("Languages must be comma-separated words such as german,english.")
-            tokens.append(cleaned)
-        if not tokens:
-            return warn("Enter at least one language.")
-        languages = ",".join(sorted(set(tokens)))
-        conn = db.connect(settings.database_path)
-        try:
-            if db.find_watch(conn, kind=kind, name=name, asin=asin or None) is not None:
+            fields, error = _watch_fields(form, active)
+            if fields is None:
+                _flash(request, error, "warning")
+                return RedirectResponse(target, status_code=303)
+            existing = db.find_watch(
+                conn,
+                kind=fields["kind"],
+                name=fields["name"],
+                asin=fields["asin"] or None,
+            )
+            if existing is not None:
                 _flash(request, "Already following.", "warning")
                 return RedirectResponse(target, status_code=303)
             db.create_watch(
                 conn,
-                kind=kind,
-                name=name,
-                asin=asin or None,
-                region=region,
-                languages=languages,
+                kind=fields["kind"],
+                name=fields["name"],
+                asin=fields["asin"] or None,
+                region=fields["region"],
+                languages=fields["languages"],
                 now=db.utc_now_iso(),
             )
         finally:
             conn.close()
         _flash(request, "Watch added.")
+        return RedirectResponse(target, status_code=303)
+
+    @app.get("/watches/{watch_id}/edit", response_class=HTMLResponse)
+    def edit_watch_page(request: Request, watch_id: int) -> Any:
+        current_user = str(request.session.get("user") or "")
+        conn = db.connect(settings.database_path)
+        try:
+            watch = db.get_watch(conn, watch_id)
+            if watch is None:
+                _flash(request, "Watch not found.", "warning")
+                return RedirectResponse("/watched", status_code=303)
+            context = _base_context(request, conn, current_user)
+            context.update(
+                {
+                    "watch": {
+                        "id": watch["id"],
+                        "kind": watch["kind"],
+                        "name": watch["name"],
+                        "asin": watch["asin"] or "",
+                        "region": watch["region"],
+                        "languages": str(watch["languages"] or ""),
+                    },
+                    "next_path": _next_target(
+                        {"next": request.query_params.get("next") or ""}, "/watched"
+                    ),
+                }
+            )
+        finally:
+            conn.close()
+        return templates.TemplateResponse(request=request, name="watch_edit.html", context=context)
+
+    @app.post("/watches/{watch_id}/update")
+    async def update_watch_route(request: Request, watch_id: int) -> RedirectResponse:
+        form = await _read_form_and_csrf(request)
+        target = _next_target(form, "/watched")
+        conn = db.connect(settings.database_path)
+        try:
+            watch = db.get_watch(conn, watch_id)
+            if watch is None:
+                _flash(request, "Watch not found.", "warning")
+                return RedirectResponse("/watched", status_code=303)
+            active = db.effective_settings(conn, settings)
+            fields, error = _watch_fields(form, active)
+            if fields is None:
+                _flash(request, error, "warning")
+                return RedirectResponse(f"/watches/{watch_id}/edit", status_code=303)
+            duplicate = db.find_watch(
+                conn,
+                kind=fields["kind"],
+                name=fields["name"],
+                asin=fields["asin"] or None,
+            )
+            if duplicate is not None and int(duplicate["id"]) != watch_id:
+                _flash(request, "Already following.", "warning")
+                return RedirectResponse(f"/watches/{watch_id}/edit", status_code=303)
+            db.update_watch(
+                conn,
+                watch_id,
+                kind=fields["kind"],
+                name=fields["name"],
+                asin=fields["asin"] or None,
+                region=fields["region"],
+                languages=fields["languages"],
+            )
+        finally:
+            conn.close()
+        _flash(request, "Watch updated.")
         return RedirectResponse(target, status_code=303)
 
     @app.post("/watches/{watch_id}/toggle")
@@ -1267,6 +1762,141 @@ def create_app(
         else:
             _flash(request, "Watch not found.", "warning")
         return _redirect_back(form, "/watched")
+
+    @app.get("/history", response_class=HTMLResponse)
+    def history_page(
+        request: Request,
+        q: str = "",
+        range_value: str = Query("all", alias="range"),
+        type_value: str = Query("all", alias="type"),
+        device: str = "all",
+        sort: str = "newest",
+        page: str = "1",
+    ) -> HTMLResponse:
+        current_user = str(request.session.get("user") or "")
+        query = " ".join((q or "").split())
+        range_key = range_value if range_value in dict(HISTORY_RANGES) else "all"
+        type_key = type_value if type_value in dict(HISTORY_TYPES) else "all"
+        sort_key = sort if sort in dict(HISTORY_SORTS) else "newest"
+        device_key = (device or "all").strip() or "all"
+        try:
+            page_number = int((page or "1").strip())
+        except ValueError:
+            page_number = 1
+        if page_number < 1:
+            page_number = 1
+        conn = db.connect(settings.database_path)
+        try:
+            active = db.effective_settings(conn, settings)
+            context = _base_context(request, conn, current_user)
+            abs_user, reason = resolve_abs_user(conn, active, request)
+        finally:
+            conn.close()
+        context.update(
+            {
+                "history_state": reason,
+                "q": query,
+                "range_key": range_key,
+                "type_key": type_key,
+                "device_key": device_key,
+                "sort_key": sort_key,
+                "range_options": [{"value": v, "label": label} for v, label in HISTORY_RANGES],
+                "type_options": [{"value": v, "label": label} for v, label in HISTORY_TYPES],
+                "sort_options": [{"value": v, "label": label} for v, label in HISTORY_SORTS],
+                "device_options": [],
+                "rows": [],
+                "summary": "",
+                "page": 1,
+                "total_pages": 0,
+                "prev_url": "",
+                "next_url": "",
+                "lookup_email": str(request.session.get("email") or "").strip(),
+                "lookup_name": current_user,
+            }
+        )
+        if reason != "ok" or abs_user is None:
+            context["history_state"] = reason if reason != "ok" else "unavailable"
+            return templates.TemplateResponse(request=request, name="history.html", context=context)
+        user_id = str(abs_user.get("id") or "").strip()
+        if not user_id:
+            context["history_state"] = "unmapped"
+            return templates.TemplateResponse(request=request, name="history.html", context=context)
+        try:
+            sessions = _load_history_sessions(request, active, user_id)
+        except AbsError:
+            context["history_state"] = "unavailable"
+            return templates.TemplateResponse(request=request, name="history.html", context=context)
+        devices: set[str] = set()
+        for session in sessions:
+            devices.update(_session_device_names(session))
+        device_options = sorted(devices)
+        if device_key != "all" and device_key not in device_options:
+            device_options.append(device_key)
+        filtered = _filter_history_sessions(
+            sessions,
+            query=query,
+            range_key=range_key,
+            type_key=type_key,
+            device=device_key,
+            now=datetime.now(UTC),
+        )
+        ordered = _sort_history_sessions(filtered, sort_key)
+        total_pages = max(1, (len(ordered) + HISTORY_PAGE_SIZE - 1) // HISTORY_PAGE_SIZE)
+        page_number = min(page_number, total_pages)
+        start = (page_number - 1) * HISTORY_PAGE_SIZE
+        rows = [
+            _history_row_view(session) for session in ordered[start : start + HISTORY_PAGE_SIZE]
+        ]
+        query_params = {
+            "q": query,
+            "range": range_key,
+            "type": type_key,
+            "device": device_key,
+            "sort": sort_key,
+        }
+
+        def page_url(number: int) -> str:
+            return "/history?" + urlencode({**query_params, "page": number})
+
+        context.update(
+            {
+                "history_state": "ok",
+                "device_options": device_options,
+                "rows": rows,
+                "summary": _history_summary(filtered),
+                "page": page_number,
+                "total_pages": total_pages,
+                "prev_url": page_url(page_number - 1) if page_number > 1 else "",
+                "next_url": page_url(page_number + 1) if page_number < total_pages else "",
+            }
+        )
+        return templates.TemplateResponse(request=request, name="history.html", context=context)
+
+    @app.get("/history/cover/{library_item_id}")
+    def history_cover(request: Request, library_item_id: str) -> Response:
+        if not _ITEM_ID_RE.fullmatch(library_item_id):
+            return Response(status_code=404)
+        conn = db.connect(settings.database_path)
+        try:
+            active = db.effective_settings(conn, settings)
+        finally:
+            conn.close()
+        client, owned = _abs_client(request, active)
+        if client is None:
+            return Response(status_code=404)
+        try:
+            data = client.cover(library_item_id)
+        except AbsError:
+            return Response(status_code=404)
+        finally:
+            _close_abs_client(client, owned)
+        if not data:
+            return Response(status_code=404)
+        return Response(
+            content=data,
+            media_type="image/jpeg",
+            headers={"Cache-Control": "private, max-age=86400"},
+        )
 
     return app
 
@@ -1375,6 +2005,7 @@ def _watch_view(row: Any) -> dict[str, Any]:
     kind_labels = {"author": "Author", "narrator": "Narrator", "series": "Series"}
     return {
         "id": row["id"],
+        "edit_url": f"/watches/{row['id']}/edit",
         "kind": kind,
         "kind_label": kind_labels.get(kind, kind.title()),
         "name": name,

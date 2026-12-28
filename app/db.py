@@ -234,6 +234,23 @@ def set_watch_active(conn: sqlite3.Connection, watch_id: int, active: bool) -> b
     return cur.rowcount == 1
 
 
+def update_watch(
+    conn: sqlite3.Connection,
+    watch_id: int,
+    *,
+    kind: str,
+    name: str,
+    asin: str | None,
+    region: str,
+    languages: str,
+) -> bool:
+    cur = conn.execute(
+        "UPDATE watches SET kind = ?, name = ?, asin = ?, region = ?, languages = ? WHERE id = ?",
+        (kind, name, asin, region, languages, watch_id),
+    )
+    return cur.rowcount == 1
+
+
 def delete_watch(conn: sqlite3.Connection, watch_id: int) -> bool:
     cur = conn.execute("DELETE FROM watches WHERE id = ?", (watch_id,))
     return cur.rowcount == 1

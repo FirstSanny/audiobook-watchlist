@@ -23,6 +23,7 @@
       <a href="/" {% if request.url.path == '/' %}aria-current="page"{% endif %}>New</a>
       <a href="/discover" {% if request.url.path == '/discover' %}aria-current="page"{% endif %}>Discover</a>
       <a href="/watched" {% if request.url.path == '/watched' %}aria-current="page"{% endif %}>Watched</a>
+      <a href="/history" {% if request.url.path == '/history' %}aria-current="page"{% endif %}>Listening</a>
       <a href="/lists" {% if request.url.path == '/lists' %}aria-current="page"{% endif %}>Lists</a>
       {% if is_admin %}<a href="/settings" {% if request.url.path == '/settings' %}aria-current="page"{% endif %}>Settings</a>{% endif %}
     </nav>

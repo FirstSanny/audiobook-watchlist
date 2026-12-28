@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import base64
+import json
 from urllib.parse import parse_qs, urlparse
 
 from fastapi.responses import RedirectResponse
 from fastapi.testclient import TestClient
+from itsdangerous import TimestampSigner
 
 from app.config import Settings
 from app.main import create_app
@@ -91,6 +94,51 @@ def test_callback_creates_session_and_redirects_home(settings: Settings) -> None
     assert "alice" in page.text
     assert "Settings" in page.text
     assert "Add a watch" in watched.text
+
+
+def _signed_session_data(secret_key: str, cookie: str) -> dict:
+    signed = cookie.split(";", 1)[0]
+    signer = TimestampSigner(secret_key)
+    payload = signer.unsign(signed.encode("utf-8"))
+    return json.loads(base64.b64decode(payload))
+
+
+def test_callback_stores_email_in_session(settings: Settings) -> None:
+    app = create_app(oidc_settings(settings))
+
+    async def fake_token(request, **kwargs):
+        return {
+            "userinfo": {
+                "preferred_username": "FirstSanny",
+                "email": "  Sandro@Example.com ",
+            }
+        }
+
+    app.state.oauth.oidc.authorize_access_token = fake_token
+    with TestClient(app) as client:
+        response = client.get("/auth/callback?code=abc&state=xyz", follow_redirects=False)
+        assert response.status_code == 303
+        cookie = response.headers["set-cookie"].split(";", 1)[0]
+        cookie_value = cookie.split("=", 1)[1]
+        data = _signed_session_data(settings.secret_key, cookie_value)
+    assert data["user"] == "FirstSanny"
+    assert data["email"] == "Sandro@Example.com"
+
+
+def test_callback_without_email_still_logs_in(settings: Settings) -> None:
+    app = create_app(oidc_settings(settings))
+
+    async def fake_token(request, **kwargs):
+        return {"userinfo": {"preferred_username": "bob"}}
+
+    app.state.oauth.oidc.authorize_access_token = fake_token
+    with TestClient(app) as client:
+        response = client.get("/auth/callback?code=abc&state=xyz", follow_redirects=False)
+        assert response.status_code == 303
+        cookie_value = response.headers["set-cookie"].split(";", 1)[0].split("=", 1)[1]
+        data = _signed_session_data(settings.secret_key, cookie_value)
+    assert data["user"] == "bob"
+    assert data["email"] == ""
 
 
 def test_callback_rejects_missing_username_claim(settings: Settings) -> None:

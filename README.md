@@ -85,8 +85,22 @@ The UI is a PWA and can be installed from the browser ("Add to home screen" /
   again.
 - `GET /watched` lists author, narrator and series watches as cards grouped by
   kind with a "Following N authors, N narrators, N series" count line,
-  pause/resume, delete and an **Add a watch** form. Deleting a watch also deletes
-  its titles.
+  edit, pause/resume, delete and an **Add a watch** form. Each card has an
+  **Edit** link to `GET /watches/{id}/edit`; saving posts to
+  `POST /watches/{id}/update` with the same validation as adding a watch and
+  leaves the pause state and scan history untouched. Deleting a watch also
+  deletes its titles.
+- `GET /history` (**Listening**) shows the signed-in user's Audiobookshelf
+  listening sessions, matched to the login identity by OIDC email first and
+  username second (both case-insensitive). It supports a full-text search over
+  title, subtitle, author, narrators, series, ASIN and publisher, plus filters
+  for time range (7/30/90/365 days), media type, device and sort order, with a
+  summary line (sessions, total listening time, different titles) and
+  50-per-page navigation. `GET /history/cover/{itemId}` proxies cover images
+  from Audiobookshelf with a private one-day cache. The page needs
+  `ABS_BASE_URL` and `ABS_API_KEY` configured (on `/settings` or in the
+  environment); without a matching Audiobookshelf user it explains which email
+  and username were looked up.
 - `GET /discover?q=` searches the live Audible catalogue (titles, authors,
   narrators, series). Results show a title grid and entity chips for authors,
   narrators and series linking to their pages, each with a small follow/unfollow
@@ -226,6 +240,25 @@ redirect to `/auth/login`, which answers `503 OIDC is not configured.`
 
 Login uses Authlib's Authorization Code flow against the issuer's discovery
 document. Logout clears the local session and redirects to `/`.
+
+### Listening history identity mapping
+
+`GET /history` links the signed-in watchlist user to an Audiobookshelf user by
+looking up `GET /api/users` with the configured Audiobookshelf admin token:
+
+1. The OIDC `email` claim stored in the session is compared
+   case-insensitively with each Audiobookshelf user's email. This is the
+   preferred match, because the watchlist login name can differ from the
+   Audiobookshelf username (for example `FirstSanny` vs `akadmin`).
+2. If no email matches, the session username (`OIDC_USERNAME_CLAIM`) is
+   compared case-insensitively with each Audiobookshelf username.
+3. If neither matches, the page names the email and username that were looked
+   up and asks an admin to align the OIDC identity with the Audiobookshelf
+   account (same email or same username).
+
+The OIDC client must therefore request the `email` scope (`OIDC_SCOPES` defaults
+to `openid profile email`). User lists are cached for 5 minutes and listening
+sessions for 2 minutes per user.
 
 ## Scan operation
 

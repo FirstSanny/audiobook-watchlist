@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}Edit watch · Audiobook Watchlist{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Edit watch</h1>
+  <p class="lede">Change what this watch looks for. Pause state and scan history stay as they are.</p>
+</div>
+
+<form method="post" action="/watches/{{ watch.id }}/update" class="watch-form watch-edit-form">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="next" value="{{ next_path }}">
+  <label>Type
+    <select name="kind">
+      <option value="author" {% if watch.kind == 'author' %}selected{% endif %}>Author</option>
+      <option value="narrator" {% if watch.kind == 'narrator' %}selected{% endif %}>Narrator</option>
+      <option value="series" {% if watch.kind == 'series' %}selected{% endif %}>Series</option>
+    </select>
+  </label>
+  <label>Name
+    <input name="name" value="{{ watch.name }}" required maxlength="200">
+  </label>
+  <label>Audible ASIN
+    <input name="asin" value="{{ watch.asin }}" maxlength="10" pattern="[A-Za-z0-9]{10}" placeholder="optional for authors and narrators">
+  </label>
+  <label>Region
+    <input name="region" value="{{ watch.region }}" maxlength="8" size="4">
+  </label>
+  <label>Languages
+    <input name="languages" value="{{ watch.languages }}" maxlength="100">
+  </label>
+  <div class="actions">
+    <button type="submit" class="button">Save changes</button>
+    <a class="button secondary" href="/watched">Cancel</a>
+  </div>
+</form>
+<p class="hint">A series watch needs the ASIN of the series. Author and narrator watches match by name; an optional ASIN narrows author matching.</p>
+{% endblock %}

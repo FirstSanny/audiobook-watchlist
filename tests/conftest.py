@@ -61,12 +61,20 @@ def session_cookie(secret_key: str, data: dict) -> str:
 
 
 def set_session(
-    client: TestClient, settings: Settings, *, user: str, csrf: str = "test-csrf-token"
+    client: TestClient,
+    settings: Settings,
+    *,
+    user: str,
+    csrf: str = "test-csrf-token",
+    email: str = "",
 ) -> None:
     client.cookies.clear()
+    data: dict[str, str] = {"user": user, "csrf": csrf}
+    if email:
+        data["email"] = email
     client.cookies.set(
         "watchlist_session",
-        session_cookie(settings.secret_key, {"user": user, "csrf": csrf}),
+        session_cookie(settings.secret_key, data),
         domain="testserver.local",
     )
 
@@ -77,15 +85,20 @@ def client_for(
     *,
     user: str | None = None,
     csrf: str = "test-csrf-token",
+    email: str = "",
     audible_factory: Callable[[Settings], Any] | None = None,
+    abs_factory: Callable[[Settings], Any] | None = None,
 ) -> Iterator[TestClient]:
     factory: Callable[[Settings], Any] = audible_factory or (lambda _settings: OfflineAudible())
-    app = create_app(settings, audible_factory=factory)
+    app = create_app(settings, audible_factory=factory, abs_factory=abs_factory)
     with TestClient(app) as client:
         if user is not None:
+            data: dict[str, str] = {"user": user, "csrf": csrf}
+            if email:
+                data["email"] = email
             client.cookies.set(
                 "watchlist_session",
-                session_cookie(settings.secret_key, {"user": user, "csrf": csrf}),
+                session_cookie(settings.secret_key, data),
                 domain="testserver.local",
             )
         yield client
