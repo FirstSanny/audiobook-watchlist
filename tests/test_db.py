@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 import threading
 from datetime import date
 
@@ -193,6 +194,76 @@ def test_title_order_prefers_release_date_desc(conn) -> None:
     )
     assert [row["asin"] for row in db.list_titles(conn)] == ["B0TEST0003", "B0TEST0002"]
     assert date.fromisoformat(db.list_titles(conn)[0]["release_date"]) > date(2026, 1, 1)
+
+
+def test_init_db_migrates_old_watches_table_to_allow_narrator(tmp_path) -> None:
+    path = tmp_path / "old.db"
+    old_schema = db.SCHEMA.replace("('author', 'series', 'narrator')", "('author', 'series')")
+    assert old_schema != db.SCHEMA
+    raw = sqlite3.connect(path)
+    try:
+        raw.executescript(old_schema)
+        raw.execute(
+            "INSERT INTO watches (id, kind, name, asin, region, languages, active,"
+            " created_at, last_scan_at, last_error, consecutive_failures)"
+            " VALUES (5, 'author', 'Zogarth', NULL, 'de', 'german', 1, ?, ?, 'boom', 2)",
+            (T0, T0),
+        )
+        raw.execute(
+            "INSERT INTO titles (asin, watch_id, title, audible_url, first_seen_at,"
+            " updated_at) VALUES ('B0OLD00001', 5, 'Old Book',"
+            " 'https://www.audible.de/pd/B0OLD00001', ?, ?)",
+            (T0, T0),
+        )
+        raw.commit()
+    finally:
+        raw.close()
+
+    db.init_db(path)
+
+    conn = db.connect(path)
+    try:
+        table_sql = str(
+            conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'watches'"
+            ).fetchone()["sql"]
+        )
+        assert "'narrator'" in table_sql
+        old = db.get_watch(conn, 5)
+        assert old is not None
+        assert old["name"] == "Zogarth"
+        assert old["last_error"] == "boom"
+        assert old["consecutive_failures"] == 2
+        assert db.get_title(conn, "B0OLD00001") is not None
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        narrator_id = db.create_watch(
+            conn,
+            kind="narrator",
+            name="David Nathan",
+            asin=None,
+            region="de",
+            languages="german",
+            now=T0,
+        )
+        assert narrator_id != 5
+        assert db.get_watch(conn, narrator_id)["kind"] == "narrator"
+        assert db.delete_watch(conn, 5) is True
+        assert db.get_title(conn, "B0OLD00001") is None
+    finally:
+        conn.close()
+
+
+def test_find_watch_matches_kind_name_and_asin(conn) -> None:
+    watch_id = seed_watch_and_title(conn)
+    found = db.find_watch(conn, kind="series", name="  primal   hunter ", asin="b0f7587kqg")
+    assert found is not None and found["id"] == watch_id
+    assert db.find_watch(conn, kind="series", name="Primal Hunter", asin="B0OTHER001") is None
+    assert db.find_watch(conn, kind="author", name="Primal Hunter", asin="B0F7587KQG") is None
+    author_id = db.create_watch(
+        conn, kind="author", name="Zogarth", asin=None, region="de", languages="german", now=T0
+    )
+    assert db.find_watch(conn, kind="author", name="zogarth", asin=None)["id"] == author_id
+    assert db.find_watch(conn, kind="author", name="Zogarth", asin="B000ASIN00") is None
 
 
 def test_user_roles_and_login_upsert(conn) -> None:

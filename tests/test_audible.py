@@ -11,6 +11,7 @@ from app.audible import (
     AudibleClient,
     AudibleError,
     matches_author,
+    matches_narrator,
     matches_series,
     parse_product,
     should_stop_paging,
@@ -57,6 +58,26 @@ def test_author_match_falls_back_to_name_only_when_entry_has_no_author_asins() -
     )
     other = products[1]
     assert not matches_author(other, name="Agatha Christie", asin="B000APENBC", languages=languages)
+
+
+def test_narrator_match_uses_name_and_language() -> None:
+    product = {
+        "asin": "B0NARR0001",
+        "title": "Narrated Book",
+        "language": "german",
+        "narrators": [{"name": "David Nathan"}, {"name": "Mia Müller"}],
+    }
+    german = frozenset({"german"})
+    assert matches_narrator(product, name="David Nathan", languages=german)
+    assert matches_narrator(product, name="  david   nathan ", languages=german)
+    assert matches_narrator(product, name="mia muller", languages=german)
+    assert not matches_narrator(product, name="David Nathan", languages=frozenset({"english"}))
+    assert not matches_narrator(product, name="Someone Else", languages=german)
+    assert not matches_narrator(
+        {"asin": "B0NARR0002", "language": "german", "narrators": []},
+        name="David Nathan",
+        languages=german,
+    )
 
 
 def test_series_match_requires_series_asin_and_language() -> None:
@@ -166,6 +187,30 @@ def test_client_retries_transient_errors_with_backoff() -> None:
     assert params["page"] == "1"
     assert params["products_sort_by"] == "-ReleaseDate"
     assert params["num_results"] == "50"
+
+
+def test_client_supports_narrator_and_unfiltered_catalogue_queries() -> None:
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, json={"products": [{"asin": "B0TEST0001"}]})
+
+    client = AudibleClient("de", transport=httpx.MockTransport(handler), sleep=lambda _: None)
+    try:
+        assert client.search_products(narrator="David Nathan") == [{"asin": "B0TEST0001"}]
+        assert client.search_products(page=2) == [{"asin": "B0TEST0001"}]
+    finally:
+        client.close()
+    narrator_params = calls[0].url.params
+    assert narrator_params["narrator"] == "David Nathan"
+    assert "author" not in narrator_params
+    assert "keywords" not in narrator_params
+    page_params = calls[1].url.params
+    assert page_params["page"] == "2"
+    assert "author" not in page_params
+    assert "keywords" not in page_params
+    assert "narrator" not in page_params
 
 
 def test_client_stops_on_non_retryable_status_and_invalid_json() -> None:

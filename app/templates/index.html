@@ -7,7 +7,7 @@
 </div>
 
 {% if not titles %}
-<p class="empty">No new titles right now. Add an author or series watch on the <a href="/watched">Watched</a> page.</p>
+<p class="empty">No new titles right now. Add an author, narrator or series watch on the <a href="/watched">Watched</a> page.</p>
 {% else %}
 <div class="grid">
   {% for t in titles %}
@@ -15,4 +15,22 @@
   {% endfor %}
 </div>
 {% endif %}
+
+<section class="shelf audible-row" aria-labelledby="audible-new-heading">
+  <div class="section-head">
+    <h2 id="audible-new-heading">New on Audible</h2>
+    <a class="more-link" href="/discover">Discover more</a>
+  </div>
+  {% if not audible_available %}
+  <p class="empty">The Audible catalogue is unavailable right now. Try again later.</p>
+  {% elif not audible_titles %}
+  <p class="empty">No new releases found in the Audible catalogue.</p>
+  {% else %}
+  <div class="grid">
+    {% for t in audible_titles %}
+    {% include "_card.html" %}
+    {% endfor %}
+  </div>
+  {% endif %}
+</section>
 {% endblock %}

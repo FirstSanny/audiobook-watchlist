@@ -1,0 +1,350 @@
+"""Read-only lookups against the live Audible catalogue.
+
+Every function here is defensive: network and parsing failures are logged and
+turned into ``None`` (unavailable) or skipped products, so a catalogue outage
+never breaks a page. Results are cached in a per-app :class:`CatalogCache`.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from collections.abc import Callable
+from datetime import UTC, date, datetime
+from typing import Any
+
+from .audible import (
+    PAGE_SIZE,
+    AudibleClient,
+    AudibleError,
+    ProductInfo,
+    matches_series,
+    parse_product,
+)
+from .config import Settings, parse_language_list
+
+logger = logging.getLogger(__name__)
+
+AudibleClientFactory = Callable[[Settings], Any]
+
+# The catalogue sorts by -ReleaseDate, so the first pages can be all preorders.
+NEW_ON_AUDIBLE_PAGES = 4
+SERIES_MAX_PAGES = 3
+_MISSING = object()
+
+
+def default_client_factory(settings: Settings) -> AudibleClient:
+    return AudibleClient(
+        settings.audible_region,
+        timeout=settings.audible_timeout,
+        retry_backoff=settings.audible_retry_backoff,
+    )
+
+
+class CatalogCache:
+    """Thread-safe in-memory TTL cache for catalogue results."""
+
+    def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._entries: dict[tuple[Any, ...], tuple[float, Any]] = {}
+        self._lock = threading.Lock()
+
+    def get(self, key: tuple[Any, ...], ttl: int) -> Any:
+        if ttl <= 0:
+            return _MISSING
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is None:
+                return _MISSING
+            expires_at, value = entry
+            if expires_at <= self._clock():
+                self._entries.pop(key, None)
+                return _MISSING
+            return value
+
+    def set(self, key: tuple[Any, ...], value: Any, ttl: int) -> None:
+        if ttl <= 0:
+            return
+        with self._lock:
+            self._entries[key] = (self._clock() + ttl, value)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+
+def _parse(
+    product: dict[str, Any],
+    settings: Settings,
+    today: date,
+    *,
+    series_asin: str | None = None,
+) -> ProductInfo | None:
+    try:
+        return parse_product(
+            product,
+            region=settings.audible_region,
+            series_asin=series_asin,
+            today=today,
+        )
+    except AudibleError as exc:
+        logger.debug("Skipping unparseable Audible product: %s", exc)
+        return None
+
+
+def _load(
+    settings: Settings,
+    *,
+    key: tuple[Any, ...],
+    cache: CatalogCache | None,
+    client_factory: AudibleClientFactory | None,
+    fetch: Callable[[Any], Any],
+) -> Any:
+    ttl = settings.catalog_cache_seconds
+    full_key = (settings.audible_region, settings.audible_languages, *key)
+    if cache is not None:
+        cached = cache.get(full_key, ttl)
+        if cached is not _MISSING:
+            return cached
+    client: Any = None
+    try:
+        factory = client_factory or default_client_factory
+        client = factory(settings)
+        result = fetch(client)
+    except Exception as exc:  # noqa: BLE001 - a catalogue outage must not break a page
+        logger.warning("Audible catalogue lookup failed for %s: %s", key, exc)
+        return None
+    finally:
+        close = getattr(client, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:  # noqa: BLE001
+                logger.debug("Closing Audible client failed", exc_info=True)
+    if cache is not None:
+        cache.set(full_key, result, ttl)
+    return result
+
+
+def new_on_audible(
+    settings: Settings,
+    *,
+    limit: int = 12,
+    today: date | None = None,
+    client_factory: AudibleClientFactory | None = None,
+    cache: CatalogCache | None = None,
+) -> list[ProductInfo] | None:
+    """Newest already-released titles across the general catalogue.
+
+    Pages are ordered by release date descending, so far-future preorders come
+    first. We walk up to :data:`NEW_ON_AUDIBLE_PAGES` pages and keep only titles
+    released today or earlier.
+    """
+    day = today or datetime.now(UTC).date()
+    cutoff = day.isoformat()
+    languages = parse_language_list(settings.audible_languages)
+
+    def fetch(client: Any) -> list[ProductInfo]:
+        results: list[ProductInfo] = []
+        seen: set[str] = set()
+        for page in range(NEW_ON_AUDIBLE_PAGES):
+            products = client.search_products(page=page)
+            if not products:
+                break
+            for product in products:
+                info = _parse(product, settings, day)
+                if info is None or info.asin in seen:
+                    continue
+                if not info.release_date or info.release_date > cutoff:
+                    continue
+                if languages and (info.language or "") not in languages:
+                    continue
+                seen.add(info.asin)
+                results.append(info)
+                if len(results) >= limit:
+                    return results
+        return results
+
+    return _load(
+        settings,
+        key=("new", cutoff, limit),
+        cache=cache,
+        client_factory=client_factory,
+        fetch=fetch,
+    )
+
+
+def _collect(
+    products: list[dict[str, Any]],
+    settings: Settings,
+    today: date,
+    *,
+    limit: int,
+    series_asin: str | None = None,
+    accept: Callable[[dict[str, Any]], bool] | None = None,
+) -> list[ProductInfo]:
+    results: list[ProductInfo] = []
+    seen: set[str] = set()
+    for product in products:
+        if accept is not None and not accept(product):
+            continue
+        info = _parse(product, settings, today, series_asin=series_asin)
+        if info is None or info.asin in seen:
+            continue
+        seen.add(info.asin)
+        results.append(info)
+        if len(results) >= limit:
+            break
+    return results
+
+
+def discover_titles(
+    settings: Settings,
+    q: str,
+    *,
+    limit: int = 24,
+    today: date | None = None,
+    client_factory: AudibleClientFactory | None = None,
+    cache: CatalogCache | None = None,
+) -> list[ProductInfo] | None:
+    query = " ".join(str(q or "").split())
+    if not query:
+        return []
+    day = today or datetime.now(UTC).date()
+
+    def fetch(client: Any) -> list[ProductInfo]:
+        products = client.search_products(keywords=query)
+        return _collect(products, settings, day, limit=limit)
+
+    return _load(
+        settings,
+        key=("discover", query.casefold(), limit),
+        cache=cache,
+        client_factory=client_factory,
+        fetch=fetch,
+    )
+
+
+def author_titles(
+    settings: Settings,
+    name: str,
+    *,
+    limit: int = 24,
+    today: date | None = None,
+    client_factory: AudibleClientFactory | None = None,
+    cache: CatalogCache | None = None,
+) -> list[ProductInfo] | None:
+    wanted = " ".join(str(name or "").split())
+    if not wanted:
+        return []
+    day = today or datetime.now(UTC).date()
+
+    def fetch(client: Any) -> list[ProductInfo]:
+        products = client.search_products(author=wanted)
+        return _collect(products, settings, day, limit=limit)
+
+    return _load(
+        settings,
+        key=("author", wanted.casefold(), limit),
+        cache=cache,
+        client_factory=client_factory,
+        fetch=fetch,
+    )
+
+
+def narrator_titles(
+    settings: Settings,
+    name: str,
+    *,
+    limit: int = 24,
+    today: date | None = None,
+    client_factory: AudibleClientFactory | None = None,
+    cache: CatalogCache | None = None,
+) -> list[ProductInfo] | None:
+    wanted = " ".join(str(name or "").split())
+    if not wanted:
+        return []
+    day = today or datetime.now(UTC).date()
+
+    def fetch(client: Any) -> list[ProductInfo]:
+        products = client.search_products(narrator=wanted)
+        return _collect(products, settings, day, limit=limit)
+
+    return _load(
+        settings,
+        key=("narrator", wanted.casefold(), limit),
+        cache=cache,
+        client_factory=client_factory,
+        fetch=fetch,
+    )
+
+
+def series_titles(
+    settings: Settings,
+    asin: str,
+    name: str,
+    *,
+    limit: int = 24,
+    today: date | None = None,
+    client_factory: AudibleClientFactory | None = None,
+    cache: CatalogCache | None = None,
+) -> list[ProductInfo] | None:
+    series_key = str(asin or "").strip().upper()
+    query = " ".join(str(name or "").split())
+    if not series_key or not query:
+        return []
+    day = today or datetime.now(UTC).date()
+
+    def fetch(client: Any) -> list[ProductInfo]:
+        results: list[ProductInfo] = []
+        seen: set[str] = set()
+        for page in range(SERIES_MAX_PAGES):
+            products = client.search_products(keywords=query, page=page)
+            for product in products:
+                if not matches_series(product, series_asin=series_key, languages=frozenset()):
+                    continue
+                info = _parse(product, settings, day, series_asin=series_key)
+                if info is None or info.asin in seen:
+                    continue
+                seen.add(info.asin)
+                results.append(info)
+                if len(results) >= limit:
+                    return results
+            if len(products) < PAGE_SIZE:
+                break
+        return results
+
+    return _load(
+        settings,
+        key=("series", series_key, query.casefold(), limit),
+        cache=cache,
+        client_factory=client_factory,
+        fetch=fetch,
+    )
+
+
+def product_by_asin(
+    settings: Settings,
+    asin: str,
+    *,
+    today: date | None = None,
+    client_factory: AudibleClientFactory | None = None,
+    cache: CatalogCache | None = None,
+) -> ProductInfo | None:
+    asin_key = str(asin or "").strip().upper()
+    if not asin_key:
+        return None
+    day = today or datetime.now(UTC).date()
+
+    def fetch(client: Any) -> ProductInfo | None:
+        return _parse(client.product(asin_key), settings, day)
+
+    result = _load(
+        settings,
+        key=("product", asin_key, day.isoformat()),
+        cache=cache,
+        client_factory=client_factory,
+        fetch=fetch,
+    )
+    return result if isinstance(result, ProductInfo) else None

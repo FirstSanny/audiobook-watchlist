@@ -16,7 +16,7 @@ VALID_STATES = ("new", "reserved", "bought", "present", "ignored")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS watches (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    kind TEXT NOT NULL CHECK (kind IN ('author', 'series')),
+    kind TEXT NOT NULL CHECK (kind IN ('author', 'series', 'narrator')),
     name TEXT NOT NULL,
     asin TEXT,
     region TEXT NOT NULL,
@@ -118,12 +118,63 @@ def _ensure_title_columns(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE titles ADD COLUMN {column} {ddl}")
 
 
+_WATCH_TABLE_REBUILD = """
+CREATE TABLE watches_new (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL CHECK (kind IN ('author', 'series', 'narrator')),
+    name TEXT NOT NULL,
+    asin TEXT,
+    region TEXT NOT NULL,
+    languages TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    last_scan_at TEXT,
+    last_error TEXT,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0
+)
+"""
+
+
+def _ensure_watch_kinds(conn: sqlite3.Connection) -> None:
+    """Rebuild old watches tables whose CHECK constraint lacks 'narrator'."""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'watches'"
+    ).fetchone()
+    if row is None:
+        return
+    if "narrator" in str(row["sql"] or "").lower():
+        return
+    # DROP TABLE would cascade into titles while foreign keys are enabled.
+    conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("DROP TABLE IF EXISTS watches_new")
+        conn.execute(_WATCH_TABLE_REBUILD)
+        conn.execute(
+            "INSERT INTO watches_new (id, kind, name, asin, region, languages, active,"
+            " created_at, last_scan_at, last_error, consecutive_failures)"
+            " SELECT id, kind, name, asin, region, languages, active, created_at,"
+            " last_scan_at, last_error, consecutive_failures FROM watches"
+        )
+        conn.execute("DROP TABLE watches")
+        conn.execute("ALTER TABLE watches_new RENAME TO watches")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_watches_active ON watches(active)")
+        conn.execute("COMMIT")
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON")
+
+
 def init_db(path: str | Path) -> None:
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     conn = connect(path)
     try:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA)
+        _ensure_watch_kinds(conn)
         _ensure_title_columns(conn)
     finally:
         conn.close()
@@ -161,6 +212,21 @@ def get_watch(conn: sqlite3.Connection, watch_id: int) -> sqlite3.Row | None:
 
 def list_watches(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     return list(conn.execute("SELECT * FROM watches ORDER BY id").fetchall())
+
+
+def find_watch(
+    conn: sqlite3.Connection, *, kind: str, name: str, asin: str | None = None
+) -> sqlite3.Row | None:
+    wanted_name = " ".join(name.split()).casefold()
+    wanted_asin = (asin or "").strip().upper() or None
+    rows = conn.execute("SELECT * FROM watches WHERE kind = ? ORDER BY id", (kind,)).fetchall()
+    for row in rows:
+        if " ".join(str(row["name"]).split()).casefold() != wanted_name:
+            continue
+        row_asin = str(row["asin"] or "").strip().upper() or None
+        if row_asin == wanted_asin:
+            return row
+    return None
 
 
 def set_watch_active(conn: sqlite3.Connection, watch_id: int, active: bool) -> bool:

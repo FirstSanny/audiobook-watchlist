@@ -3,45 +3,51 @@
 {% block content %}
 <div class="page-head">
   <h1>Watched</h1>
-  <p class="lede">Authors and series that are checked on every scan.</p>
+  <p class="lede">Authors, narrators and series that are checked on every scan.</p>
+  {% if watches %}<p class="muted watch-counts">{{ watch_counts }}</p>{% endif %}
 </div>
 
 {% if not watches %}
-<p class="empty">No watches yet. Add an author or series watch below.</p>
+<p class="empty">No watches yet. Add an author, narrator or series watch below.</p>
 {% endif %}
 
-<div class="watch-list">
-  {% for w in watches %}
-  <article class="watch-card">
-    <div class="watch-head">
-      <h2 class="watch-name">
-        {% if w.name_url %}<a href="{{ w.name_url }}">{{ w.name }}</a>{% else %}{{ w.name }}{% endif %}
-      </h2>
-      <span class="badge {{ 'badge-active' if w.active else 'badge-paused' }}">{{ 'Active' if w.active else 'Paused' }}</span>
-    </div>
-    <dl class="facts compact">
-      <div><dt>Kind</dt><dd>{{ w.kind_label }}</dd></div>
-      <div><dt>ASIN</dt><dd>{{ w.asin or 'name match' }}</dd></div>
-      <div><dt>Region</dt><dd>{{ w.region }}</dd></div>
-      <div><dt>Languages</dt><dd>{{ w.languages_display }}</dd></div>
-      <div><dt>Last scan</dt><dd>{{ w.last_scan_at or 'never' }}</dd></div>
-    </dl>
-    {% if w.last_error %}<p class="error">Last error: {{ w.last_error }}</p>{% endif %}
-    <div class="actions">
-      <form method="post" action="/watches/{{ w.id }}/toggle">
-        <input type="hidden" name="csrf" value="{{ csrf }}">
-        <input type="hidden" name="next" value="{{ next_path }}">
-        <button type="submit" class="button secondary">{{ 'Pause' if w.active else 'Resume' }}</button>
-      </form>
-      <form method="post" action="/watches/{{ w.id }}/delete">
-        <input type="hidden" name="csrf" value="{{ csrf }}">
-        <input type="hidden" name="next" value="{{ next_path }}">
-        <button type="submit" class="button danger">Delete</button>
-      </form>
-    </div>
-  </article>
-  {% endfor %}
-</div>
+{% for group in watch_groups %}
+<section class="watch-group" aria-labelledby="watch-group-{{ group.kind }}">
+  <h2 class="group-title" id="watch-group-{{ group.kind }}">{{ group.label }} <span class="count">{{ group.watches|length }}</span></h2>
+  <div class="watch-list">
+    {% for w in group.watches %}
+    <article class="watch-card">
+      <div class="watch-head">
+        <h3 class="watch-name">
+          {% if w.name_url %}<a href="{{ w.name_url }}">{{ w.name }}</a>{% else %}{{ w.name }}{% endif %}
+        </h3>
+        <span class="badge {{ 'badge-active' if w.active else 'badge-paused' }}">{{ 'Active' if w.active else 'Paused' }}</span>
+      </div>
+      <dl class="facts compact">
+        <div><dt>Kind</dt><dd>{{ w.kind_label }}</dd></div>
+        <div><dt>ASIN</dt><dd>{{ w.asin or 'name match' }}</dd></div>
+        <div><dt>Region</dt><dd>{{ w.region }}</dd></div>
+        <div><dt>Languages</dt><dd>{{ w.languages_display }}</dd></div>
+        <div><dt>Last scan</dt><dd>{{ w.last_scan_at or 'never' }}</dd></div>
+      </dl>
+      {% if w.last_error %}<p class="error">Last error: {{ w.last_error }}</p>{% endif %}
+      <div class="actions">
+        <form method="post" action="/watches/{{ w.id }}/toggle">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="next" value="{{ next_path }}">
+          <button type="submit" class="button secondary">{{ 'Pause' if w.active else 'Resume' }}</button>
+        </form>
+        <form method="post" action="/watches/{{ w.id }}/delete">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="next" value="{{ next_path }}">
+          <button type="submit" class="button danger">Delete</button>
+        </form>
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+</section>
+{% endfor %}
 
 <details class="add-watch">
   <summary>Add a watch</summary>
@@ -51,6 +57,7 @@
     <label>Type
       <select name="kind">
         <option value="author">Author</option>
+        <option value="narrator">Narrator</option>
         <option value="series">Series</option>
       </select>
     </label>
@@ -58,7 +65,7 @@
       <input name="name" required maxlength="200">
     </label>
     <label>Audible ASIN
-      <input name="asin" maxlength="10" pattern="[A-Za-z0-9]{10}" placeholder="optional for authors">
+      <input name="asin" maxlength="10" pattern="[A-Za-z0-9]{10}" placeholder="optional for authors and narrators">
     </label>
     <label>Region
       <input name="region" value="{{ default_region }}" maxlength="8" size="4">
@@ -69,8 +76,8 @@
     <button type="submit" class="button">Add watch</button>
   </form>
   <p class="hint">
-    A series watch needs the ASIN of the series. Author watches can use the author ASIN; without
-    it, matching falls back to the author name. New watches start with the current catalogue as
+    A series watch needs the ASIN of the series. Author and narrator watches match by name;
+    an optional ASIN narrows author matching. New watches start with the current catalogue as
     baseline, so only later releases and preorders are reported. Deleting a watch also removes
     its titles.
   </p>

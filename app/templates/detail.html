@@ -12,7 +12,7 @@
   <div class="detail-body">
     {% if title.series_name %}
     <p class="series-line">
-      {% if title.series_asin %}<a href="/series/{{ title.series_asin }}">{{ title.series_name }}</a>{% else %}{{ title.series_name }}{% endif %}
+      {% if title.series_asin %}<a href="/series/{{ title.series_asin }}?name={{ title.series_name|urlencode }}">{{ title.series_name }}</a>{% else %}{{ title.series_name }}{% endif %}
       {% if title.sequence %}<span class="sequence">#{{ title.sequence }}</span>{% endif %}
     </p>
     {% endif %}
@@ -26,7 +26,11 @@
     </p>
     {% endif %}
     {% if title.narrators %}
-    <p class="narrators">Narrated by {{ title.narrators|join(', ') }}</p>
+    <p class="narrators">Narrated by
+      {% for narrator in title.narrators %}
+      <a href="/narrators/{{ narrator|urlencode }}">{{ narrator }}</a>{% if not loop.last %}, {% endif %}
+      {% endfor %}
+    </p>
     {% endif %}
 
     <dl class="facts">
@@ -61,6 +65,9 @@
       {% endif %}
     </div>
 
+    {% if title.catalog %}
+    <p class="catalog-note">From the Audible catalogue — not tracked by a watch. <a href="/discover?q={{ title.title|urlencode }}">Find more in Discover</a></p>
+    {% else %}
     <section class="status-panel">
       <h2>Status</h2>
       <p class="status-line">
@@ -101,6 +108,7 @@
         {% endif %}
       </div>
     </section>
+    {% endif %}
   </div>
 </article>
 {% endblock %}

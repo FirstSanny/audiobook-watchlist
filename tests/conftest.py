@@ -2,15 +2,30 @@ from __future__ import annotations
 
 import base64
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 from itsdangerous import TimestampSigner
 
+from app.audible import AudibleError
 from app.config import Settings
 from app.main import create_app
+
+
+class OfflineAudible:
+    """Test default that keeps page routes off the network."""
+
+    def search_products(self, **kwargs: object) -> list[dict]:
+        raise AudibleError("catalogue offline in tests")
+
+    def product(self, asin: str) -> dict:
+        raise AudibleError(f"catalogue offline in tests ({asin})")
+
+    def close(self) -> None:
+        pass
 
 
 @pytest.fixture
@@ -62,8 +77,10 @@ def client_for(
     *,
     user: str | None = None,
     csrf: str = "test-csrf-token",
+    audible_factory: Callable[[Settings], Any] | None = None,
 ) -> Iterator[TestClient]:
-    app = create_app(settings)
+    factory: Callable[[Settings], Any] = audible_factory or (lambda _settings: OfflineAudible())
+    app = create_app(settings, audible_factory=factory)
     with TestClient(app) as client:
         if user is not None:
             client.cookies.set(

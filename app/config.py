@@ -48,6 +48,7 @@ class Settings(BaseSettings):
     audible_max_pages: int = 4
     audible_timeout: float = 15.0
     audible_retry_backoff: float = 1.0
+    catalog_cache_seconds: int = 900
 
     abs_base_url: str = ""
     abs_api_key: str = ""
@@ -122,6 +123,13 @@ class Settings(BaseSettings):
     def _positive_int(cls, value: int) -> int:
         if value < 1:
             raise ValueError("must be at least 1")
+        return value
+
+    @field_validator("catalog_cache_seconds")
+    @classmethod
+    def _non_negative_int(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError("must be zero or greater")
         return value
 
     @property

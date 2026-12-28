@@ -119,6 +119,15 @@ def matches_author(
     return any(normalize_text(str(author.get("name") or "")) == wanted_name for author in authors)
 
 
+def matches_narrator(product: dict[str, Any], *, name: str, languages: frozenset[str]) -> bool:
+    if not _language_matches(product, languages):
+        return False
+    wanted_name = normalize_text(name)
+    if not wanted_name:
+        return False
+    return any(normalize_text(narrator) == wanted_name for narrator in _narrator_names(product))
+
+
 def matches_series(product: dict[str, Any], *, series_asin: str, languages: frozenset[str]) -> bool:
     if not _language_matches(product, languages):
         return False
@@ -364,6 +373,7 @@ class AudibleClient:
         self,
         *,
         author: str | None = None,
+        narrator: str | None = None,
         keywords: str | None = None,
         page: int = 0,
     ) -> list[dict[str, Any]]:
@@ -375,10 +385,11 @@ class AudibleClient:
         }
         if author is not None:
             params["author"] = author
+        elif narrator is not None:
+            params["narrator"] = narrator
         elif keywords is not None:
             params["keywords"] = keywords
-        else:
-            raise ValueError("author or keywords is required")
+        # With no filter at all this is the general catalogue, sorted newest first.
         data = self._get("/1.0/catalog/products", params)
         products = data.get("products")
         if not isinstance(products, list):

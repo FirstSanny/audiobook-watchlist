@@ -23,6 +23,7 @@ def test_defaults_and_helpers() -> None:
     assert settings.abs_configured is False
     assert settings.mail_recipients == []
     assert settings.audible_language_set == frozenset({"german", "english"})
+    assert settings.catalog_cache_seconds == 900
     assert parse_language_list(" German , english , ") == frozenset({"german", "english"})
     assert audible_domain("DE") == "audible.de"
 
@@ -55,6 +56,7 @@ def test_derived_urls_and_recipients() -> None:
         {"scan_timezone": "europe/berlin"},
         {"audible_max_pages": 0},
         {"failure_alert_after": 0},
+        {"catalog_cache_seconds": -1},
     ],
 )
 def test_invalid_settings_are_rejected(overrides: dict) -> None:

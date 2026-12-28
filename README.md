@@ -10,8 +10,8 @@ It does not download anything. It reports new titles and tracks the path from
 
 ## What it does
 
-- Watches an author (name, optional Audible author ASIN) or a series (name and
-  series ASIN) in one Audible marketplace region.
+- Watches an author (name, optional Audible author ASIN), a narrator (name) or a
+  series (name and series ASIN) in one Audible marketplace region.
 - Scans once a day (or from an external cron) through the unofficial Audible
   catalogue JSON API, paginates backwards in release date, and applies language,
   author ASIN and series ASIN filters on the client side.
@@ -26,8 +26,19 @@ It does not download anything. It reports new titles and tracks the path from
 - Records scan errors per watch and per scan, and sends an error email after
   three consecutive failed runs (`FAILURE_ALERT_AFTER`).
 - Provides a dark, Audible-style server-rendered UI with cover grids for new
-  titles, watch management, shelf lists, search, author/series pages and title
-  detail pages.
+  titles, watch management, shelf lists, search, author/narrator/series pages and
+  title detail pages.
+- Shows a live **New on Audible** row on the home page with the newest already
+  released catalogue titles (covers, title, author, release date), and falls
+  back gracefully with a note when the catalogue is unreachable.
+- Offers a **Discover** search across the live Audible catalogue: matching titles
+  plus clickable author, narrator and series entities with follow buttons.
+- Supports follow/unfollow directly on author, narrator and series pages
+  (creating, pausing, resuming or deleting the matching watch), with inline
+  follow state in Discover chips. Duplicate follows are rejected.
+- Merges live catalogue results into author, narrator and series pages, lets
+  local tracked titles win by ASIN, and opens untracked ASINs as catalogue-only
+  detail pages with links to their author, narrator and series pages.
 - Adds roles (`admin`/`user`) and an admin-only `/settings` page for users,
   Audiobookshelf, mail, ntfy push and Audible/scan settings.
 
@@ -37,11 +48,18 @@ the database and shown on the page instead of being swallowed.
 
 ## Pages and flow
 
-- `GET /` (**New**) shows a cover grid of titles in state `new`.
+- `GET /` (**New**) shows a cover grid of titles in state `new`, followed by a
+  **New on Audible** row from the live general catalogue sorted newest first.
+  Pages that only contain preorders or future releases are skipped, titles are
+  filtered by the configured default languages and by `release_date <= today`,
+  and the row has a **Discover more** link.
 - `GET /titles/{asin}` is the product-style detail page: cover, series/sequence,
   titles, authors, narrators, release date (preorder marked), length, language,
   publisher, description, links to Audible and Audiobookshelf, the current status
-  and the action buttons.
+  and the action buttons. Author, narrator and series names link to their pages.
+  For an ASIN that is not tracked locally, the page is loaded from the live
+  Audible catalogue and shown in catalogue mode (no status actions, with a note
+  that it is not tracked by a watch); unknown ASINs return `404`.
 - **Reserve (I'll buy it)** moves a `new` title to `reserved` with an atomic SQL
   update (`WHERE state = 'new'`). A second user sees who reserved it.
 - **Release reservation** and **Mark as bought** are only available to the user
@@ -50,11 +68,23 @@ the database and shown on the page instead of being swallowed.
   import); the next scan moves it to `present`.
 - **Ignore** moves a `new` title to `ignored`; ignored titles are never reported
   again.
-- `GET /watched` lists author and series watches as cards with pause/resume,
-  delete and an **Add a watch** form. Deleting a watch also deletes its titles.
-- `GET /authors/{name}` and `GET /series/{asin}` show all known titles for an
-  author or series (series ordered numerically by sequence) and offer a watch
-  button when that author/series is not watched yet.
+- `GET /watched` lists author, narrator and series watches as cards grouped by
+  kind with a "Following N authors, N narrators, N series" count line,
+  pause/resume, delete and an **Add a watch** form. Deleting a watch also deletes
+  its titles.
+- `GET /discover?q=` searches the live Audible catalogue (titles, authors,
+  narrators, series). Results show a title grid and entity chips for authors,
+  narrators and series linking to their pages, each with a small follow/unfollow
+  control. An empty query makes no catalogue request.
+- `GET /authors/{name}`, `GET /narrators/{name}` and `GET /series/{asin}?name=`
+  merge local tracked titles with live catalogue results (local rows win by ASIN;
+  series ordered numerically by sequence, with the series name taken from the
+  `name` query parameter, a matching watch or local titles). Each page has a
+  **Follow** button or a **Following** pill with pause/resume and **Unfollow**.
+- A **Follow** creates a watch for the current user's defaults
+  (`AUDIBLE_REGION`/`AUDIBLE_LANGUAGES` or the stored settings overrides); an
+  identical watch (same kind, case-insensitive name and ASIN) is not created
+  twice and flashes "Already following.".
 - `GET /lists` groups titles into the shelves Reserved, Bought, Available in
   Audiobookshelf and Ignored.
 - `GET /search?q=&sort=` searches title, subtitle, authors, series, ASIN and
@@ -94,8 +124,9 @@ date on or after the watch creation date (with one day of grace) are recorded.
 Preorders with future release dates are included and marked as preorder. A title
 with no usable release date is skipped. Author watches filter on the author ASIN
 when one is configured; if the catalogue entry exposes no author ASINs at all,
-the exact author name is used as fallback. Series watches compare the series ASIN
-and do not fall back to the name.
+the exact author name is used as fallback. Narrator watches compare the narrator
+name case-insensitively (accents and punctuation normalized). Series watches
+compare the series ASIN and do not fall back to the name.
 
 ## Quick start
 
@@ -135,6 +166,7 @@ All settings come from environment variables. Copy `.env.example` and adjust it.
 | `AUDIBLE_MAX_PAGES` | `4` | no | Maximum pages of 50 catalogue products fetched per watch and scan. |
 | `AUDIBLE_TIMEOUT` | `15.0` | no | HTTP timeout in seconds for Audible requests. |
 | `AUDIBLE_RETRY_BACKOFF` | `1.0` | no | Base seconds for exponential backoff; up to 3 attempts for network errors, 429 and 5xx. |
+| `CATALOG_CACHE_SECONDS` | `900` | no | In-memory TTL in seconds for live catalogue lookups (New on Audible, Discover, author/narrator/series pages and catalogue title details). Set to `0` to disable caching. |
 | `ABS_BASE_URL` | empty | no | Audiobookshelf base URL, for example `https://audiobookshelf.example.com`. Matching is disabled unless both this and `ABS_API_KEY` are set. |
 | `ABS_API_KEY` | empty | no | Audiobookshelf API key with read access to the library. |
 | `ABS_LIBRARY` | empty | no | Library name or id. Empty selects the first book library returned by `/api/libraries`. |

@@ -3,13 +3,94 @@ from __future__ import annotations
 from datetime import UTC, date
 from typing import Any
 
-from app import db
-from app.audible import parse_product
+from app import catalog, db
+from app.audible import AudibleError, parse_product
 from app.config import Settings
 from app.main import next_scan_datetime
 from tests.conftest import client_for, set_session
 
 T0 = "2026-12-25T00:00:00Z"
+RELEASED = "2020-05-01"
+FUTURE = "2099-01-01"
+
+
+def catalog_product(
+    asin: str,
+    title: str,
+    *,
+    authors: tuple[str, ...] = ("Zogarth",),
+    narrators: tuple[str, ...] = ("Felix Adler",),
+    release: str = RELEASED,
+    language: str = "german",
+    series_asin: str | None = None,
+    series_name: str | None = None,
+    sequence: str | None = None,
+    description: str | None = None,
+    publisher: str | None = None,
+) -> dict[str, Any]:
+    product: dict[str, Any] = {
+        "asin": asin,
+        "title": title,
+        "language": language,
+        "release_date": release,
+        "authors": [{"name": author} for author in authors],
+        "narrators": [{"name": narrator} for narrator in narrators],
+        "product_images": {"500": "https://m.media-amazon.com/images/I/cover.jpg"},
+    }
+    if series_asin:
+        product["series"] = [
+            {"asin": series_asin, "title": series_name or "Series", "sequence": sequence or "1"}
+        ]
+    if description:
+        product["publisher_summary"] = description
+    if publisher:
+        product["publisher_name"] = publisher
+    return product
+
+
+class FakeCatalog:
+    def __init__(
+        self,
+        *,
+        pages: list[list[dict]] | None = None,
+        author_results: dict[str, list[dict]] | None = None,
+        narrator_results: dict[str, list[dict]] | None = None,
+        keyword_results: dict[str, list[dict]] | None = None,
+        details: dict[str, dict] | None = None,
+        fail: bool = False,
+    ) -> None:
+        self.pages = pages or []
+        self.author_results = author_results or {}
+        self.narrator_results = narrator_results or {}
+        self.keyword_results = keyword_results or {}
+        self.details = details or {}
+        self.fail = fail
+        self.calls: list[tuple[Any, ...]] = []
+
+    def search_products(
+        self, *, author=None, narrator=None, keywords=None, page: int = 0
+    ) -> list[dict]:
+        self.calls.append(("search", page, author, narrator, keywords))
+        if self.fail:
+            raise AudibleError("catalogue down")
+        if author is not None:
+            return list(self.author_results.get(author, []))
+        if narrator is not None:
+            return list(self.narrator_results.get(narrator, []))
+        if keywords is not None:
+            return list(self.keyword_results.get(keywords, []))
+        return list(self.pages[page]) if page < len(self.pages) else []
+
+    def product(self, asin: str) -> dict:
+        self.calls.append(("product", asin))
+        if self.fail:
+            raise AudibleError("catalogue down")
+        if asin not in self.details:
+            raise AudibleError(f"catalogue has no product {asin}")
+        return self.details[asin]
+
+    def close(self) -> None:
+        pass
 
 
 def make_watch(
@@ -154,10 +235,12 @@ def test_title_detail_shows_product_facts_and_actions(settings: Settings) -> Non
         assert page.status_code == 200
         assert "Primal Hunter 12" in page.text
         assert "Teil 12" in page.text
-        assert 'href="/series/B0F7587KQG"' in page.text
+        assert 'href="/series/B0F7587KQG?name=Primal%20Hunter"' in page.text
         assert "#12" in page.text
         assert 'href="/authors/Zogarth"' in page.text
-        assert "Narrated by Felix Adler, Mia Müller" in page.text
+        assert "Narrated by" in page.text
+        assert 'href="/narrators/Felix%20Adler"' in page.text
+        assert 'href="/narrators/Mia%20M%C3%BCller"' in page.text
         assert "1 Mar 2027" in page.text
         assert "Preorder" in page.text
         assert "7 hrs 32 mins" in page.text
@@ -276,7 +359,7 @@ def test_watched_page_cards_and_add_form(settings: Settings) -> None:
         page = client.get("/watched")
         assert "Zogarth" in page.text
         assert 'href="/authors/Zogarth"' in page.text
-        assert 'href="/series/B0F7587KQG"' in page.text
+        assert 'href="/series/B0F7587KQG?name=Primal%20Hunter"' in page.text
         assert "Primal Hunter" in page.text
         assert "Author" in page.text and "Series" in page.text
         assert "B0F7587KQG" in page.text
@@ -313,9 +396,10 @@ def test_author_page_matches_case_insensitively_and_watch_form(settings: Setting
         assert page.status_code == 200
         assert "Book One" in page.text and "Book Two" in page.text
         assert "Other Book" not in page.text
-        assert "Watching" in page.text
-        assert "Active" in page.text
-        assert "Watch this author" not in page.text
+        assert "Following" in page.text
+        assert "Pause" in page.text
+        assert ">Follow</button>" not in page.text
+        assert "Unfollow" in page.text
 
         other_id = make_watch(settings, kind="author", name="Other Watcher", asin=None)
         make_title(
@@ -326,13 +410,14 @@ def test_author_page_matches_case_insensitively_and_watch_form(settings: Setting
             authors=("Nobody",),
         )
         form_page = client.get("/authors/Nobody")
-        assert "Watch this author" in form_page.text
+        assert ">Follow</button>" in form_page.text
         assert 'action="/watches"' in form_page.text
         assert 'name="kind" value="author"' in form_page.text
         assert 'name="name" value="Nobody"' in form_page.text
         assert 'name="next" value="/authors/Nobody"' in form_page.text
         assert 'name="region" value="de"' in form_page.text
         assert 'name="languages" value="english,german"' in form_page.text
+        assert 'aria-pressed="false"' in form_page.text
 
         created = client.post(
             "/watches",
@@ -348,11 +433,11 @@ def test_author_page_matches_case_insensitively_and_watch_form(settings: Setting
             follow_redirects=True,
         )
         assert "Watch added." in created.text
-        assert "Watching" in created.text
+        assert "Following" in created.text
 
         unknown = client.get("/authors/Unknown%20Person")
         assert "No titles by this author yet." in unknown.text
-        assert "Watch this author" in unknown.text
+        assert ">Follow</button>" in unknown.text
 
 
 def test_series_page_orders_numerically_and_watch_form(settings: Settings) -> None:
@@ -400,7 +485,7 @@ def test_series_page_orders_numerically_and_watch_form(settings: Settings) -> No
         assert "Other Series" not in page.text
         assert page.text.index("Primal Hunter 2") < page.text.index("Primal Hunter 10")
         assert page.text.index("Primal Hunter 10") < page.text.index("Primal Hunter Extras")
-        assert "Watch this series" in page.text
+        assert ">Follow</button>" in page.text
         assert 'name="kind" value="series"' in page.text
         assert 'name="asin" value="B0F7587KQG"' in page.text
         assert 'name="name" value="Primal Hunter"' in page.text
@@ -408,8 +493,9 @@ def test_series_page_orders_numerically_and_watch_form(settings: Settings) -> No
 
         make_watch(settings, kind="series", name="Primal Hunter", asin="B0F7587KQG")
         watching = client.get("/series/B0F7587KQG")
-        assert "Watching" in watching.text
-        assert "Watch this series" not in watching.text
+        assert "Following" in watching.text
+        assert "Unfollow" in watching.text
+        assert ">Follow</button>" not in watching.text
 
         empty = client.get("/series/B0MISSING9")
         assert "No titles in this series yet." in empty.text
@@ -810,3 +896,346 @@ def test_next_scan_datetime_handles_local_time_and_rollover() -> None:
     )
     utc = datetime(2026, 12, 25, 8, 0, tzinfo=UTC)
     assert next_scan_datetime(utc, "06:30", "UTC").isoformat() == "2026-12-26T06:30:00+00:00"
+
+
+def test_new_on_audible_skips_preorders_and_respects_limit(settings: Settings) -> None:
+    released = [catalog_product(f"B0CAT0000{index}", f"Released {index}") for index in range(1, 4)]
+    future = catalog_product("B0CAT00009", "Future Book", release=FUTURE)
+    fake = FakeCatalog(pages=[[future], [released[0], future], [released[1], released[2]]])
+    infos = catalog.new_on_audible(
+        settings, client_factory=lambda _settings: fake, today=date(2026, 12, 28)
+    )
+    assert infos is not None
+    assert [info.title for info in infos] == ["Released 1", "Released 2", "Released 3"]
+    limited = catalog.new_on_audible(
+        settings,
+        limit=2,
+        client_factory=lambda _settings: fake,
+        today=date(2026, 12, 28),
+    )
+    assert limited is not None
+    assert len(limited) == 2
+
+
+def test_home_shows_new_on_audible_row_without_preorders(settings: Settings) -> None:
+    released = catalog_product("B0CAT00001", "Fresh Release")
+    future = catalog_product("B0CAT00002", "Far Future Book", release=FUTURE)
+    foreign = catalog_product("B0CAT00003", "Foreign Language Book", language="french")
+    fake = FakeCatalog(pages=[[future], [released, future, foreign]])
+    with client_for(
+        settings, user="alice", csrf="tok", audible_factory=lambda _settings: fake
+    ) as client:
+        page = client.get("/")
+        assert page.status_code == 200
+        assert "No new titles right now" in page.text
+        assert "New on Audible" in page.text
+        assert "Fresh Release" in page.text
+        assert "Far Future Book" not in page.text
+        assert "Foreign Language Book" not in page.text
+        assert 'href="/titles/B0CAT00001"' in page.text
+        assert 'href="/discover"' in page.text
+        assert "Discover more" in page.text
+        assert "The Audible catalogue is unavailable" not in page.text
+
+        calls_before = len(fake.calls)
+        cached = client.get("/")
+        assert "Fresh Release" in cached.text
+        assert len(fake.calls) == calls_before
+
+
+def test_catalogue_outage_degrades_home_and_discover(settings: Settings) -> None:
+    fake = FakeCatalog(fail=True)
+    with client_for(
+        settings, user="alice", csrf="tok", audible_factory=lambda _settings: fake
+    ) as client:
+        home = client.get("/")
+        assert home.status_code == 200
+        assert "The Audible catalogue is unavailable right now." in home.text
+        discover = client.get("/discover", params={"q": "Zogarth"})
+        assert discover.status_code == 200
+        assert "The Audible catalogue is unavailable right now." in discover.text
+
+
+def test_discover_lists_titles_and_entity_links(settings: Settings) -> None:
+    product = catalog_product(
+        "B0CAT00001",
+        "Primal Hunter 13",
+        authors=("Zogarth",),
+        narrators=("Felix Adler",),
+        series_asin="B0F7587KQG",
+        series_name="Primal Hunter",
+        sequence="13",
+    )
+    fake = FakeCatalog(keyword_results={"primal": [product]})
+    with client_for(
+        settings, user="alice", csrf="tok", audible_factory=lambda _settings: fake
+    ) as client:
+        empty = client.get("/discover")
+        assert empty.status_code == 200
+        assert "Enter a title, author, narrator or series name" in empty.text
+        assert fake.calls == []
+
+        page = client.get("/discover", params={"q": "primal"})
+        assert page.status_code == 200
+        assert "Primal Hunter 13" in page.text
+        assert 'href="/titles/B0CAT00001"' in page.text
+        assert 'href="/authors/Zogarth"' in page.text
+        assert 'href="/narrators/Felix%20Adler"' in page.text
+        assert 'href="/series/B0F7587KQG?name=Primal%20Hunter"' in page.text
+        assert 'name="kind" value="author"' in page.text
+        assert 'name="kind" value="narrator"' in page.text
+        assert 'name="kind" value="series"' in page.text
+        assert 'name="next" value="/discover?q=primal"' in page.text
+        assert ("search", 0, None, None, "primal") in fake.calls
+
+
+def test_narrator_page_lists_catalogue_titles_and_follow_toggle(settings: Settings) -> None:
+    product = catalog_product("B0CAT00001", "Narrated by Felix", narrators=("Felix Adler",))
+    fake = FakeCatalog(narrator_results={"Felix Adler": [product]})
+    with client_for(
+        settings, user="alice", csrf="tok", audible_factory=lambda _settings: fake
+    ) as client:
+        page = client.get("/narrators/Felix%20Adler")
+        assert page.status_code == 200
+        assert "Felix Adler" in page.text
+        assert "Narrated by Felix" in page.text
+        assert ">Follow</button>" in page.text
+        assert 'name="kind" value="narrator"' in page.text
+        assert 'name="name" value="Felix Adler"' in page.text
+        assert 'name="asin" value=""' in page.text
+        assert 'name="next" value="/narrators/Felix%20Adler"' in page.text
+        assert ("search", 0, None, "Felix Adler", None) in fake.calls
+
+        created = client.post(
+            "/watches",
+            data={
+                "csrf": "tok",
+                "kind": "narrator",
+                "name": "Felix Adler",
+                "asin": "",
+                "region": "de",
+                "languages": "german",
+                "next": "/narrators/Felix%20Adler",
+            },
+            follow_redirects=True,
+        )
+        assert "Watch added." in created.text
+        assert "Following" in created.text
+        assert "Unfollow" in created.text
+        assert ">Follow</button>" not in created.text
+        conn = db.connect(settings.database_path)
+        try:
+            watches = db.list_watches(conn)
+        finally:
+            conn.close()
+        assert [(watch["kind"], watch["name"]) for watch in watches] == [
+            ("narrator", "Felix Adler")
+        ]
+
+        unfollowed = client.post(
+            f"/watches/{watches[0]['id']}/delete",
+            data={"csrf": "tok", "next": "/narrators/Felix%20Adler"},
+            follow_redirects=False,
+        )
+        assert unfollowed.status_code == 303
+        assert unfollowed.headers["location"] == "/narrators/Felix%20Adler"
+        conn = db.connect(settings.database_path)
+        try:
+            assert db.list_watches(conn) == []
+        finally:
+            conn.close()
+
+        unknown = client.get("/narrators/Nobody%20Here")
+        assert unknown.status_code == 200
+        assert "No titles by this narrator yet." in unknown.text
+        assert ">Follow</button>" in unknown.text
+
+
+def test_author_page_merges_local_and_catalogue_titles(settings: Settings) -> None:
+    remote_same = catalog_product("B0LOCAL001", "Remote Version", release="2026-01-01")
+    remote_new = catalog_product("B0CAT00002", "Catalogue Book", release="2020-01-01")
+    fake = FakeCatalog(author_results={"Zogarth": [remote_same, remote_new]})
+    with client_for(
+        settings, user="alice", csrf="tok", audible_factory=lambda _settings: fake
+    ) as client:
+        watch_id = make_watch(settings, kind="author", name="Zogarth", asin=None)
+        make_title(
+            settings,
+            "B0LOCAL001",
+            watch_id=watch_id,
+            title="Local Book",
+            release="2026-01-01",
+        )
+        page = client.get("/authors/Zogarth")
+        assert page.status_code == 200
+        assert "Local Book" in page.text
+        assert "Remote Version" not in page.text
+        assert "Catalogue Book" in page.text
+        assert page.text.count('href="/titles/B0LOCAL001"') == 1
+        assert "Following" in page.text
+        assert ("search", 0, "Zogarth", None, None) in fake.calls
+
+
+def test_series_page_merges_catalogue_titles_sorted_by_sequence(settings: Settings) -> None:
+    fake = FakeCatalog(
+        keyword_results={
+            "Primal Hunter": [
+                catalog_product(
+                    "B0CAT00002",
+                    "Primal Hunter 2",
+                    series_asin="B0F7587KQG",
+                    series_name="Primal Hunter",
+                    sequence="2",
+                ),
+                catalog_product(
+                    "B0CAT00101",
+                    "Primal Hunter 11",
+                    series_asin="B0F7587KQG",
+                    series_name="Primal Hunter",
+                    sequence="11",
+                ),
+                catalog_product(
+                    "B0OTHER001",
+                    "Other Series Book",
+                    series_asin="B0OTHER001",
+                    series_name="Other",
+                    sequence="1",
+                ),
+            ]
+        }
+    )
+    with client_for(
+        settings, user="alice", csrf="tok", audible_factory=lambda _settings: fake
+    ) as client:
+        watch_id = make_watch(settings, kind="author", name="Zogarth", asin=None)
+        make_title(
+            settings,
+            "B0LOCAL010",
+            watch_id=watch_id,
+            title="Primal Hunter 10",
+            sequence="10",
+            release="2027-03-01",
+        )
+        page = client.get("/series/B0F7587KQG", params={"name": "Primal Hunter"})
+        assert page.status_code == 200
+        assert "Primal Hunter 2" in page.text
+        assert "Primal Hunter 10" in page.text
+        assert "Primal Hunter 11" in page.text
+        assert "Other Series Book" not in page.text
+        assert (
+            page.text.index("Primal Hunter 2")
+            < page.text.index("Primal Hunter 10")
+            < page.text.index("Primal Hunter 11")
+        )
+        assert ">Follow</button>" in page.text
+        assert 'name="next" value="/series/B0F7587KQG?name=Primal%20Hunter"' in page.text
+
+
+def test_catalogue_only_title_detail_and_unknown_asin_404(settings: Settings) -> None:
+    product = catalog_product(
+        "B0CAT00001",
+        "Catalogue Only",
+        authors=("Zogarth",),
+        narrators=("Felix Adler",),
+        series_asin="B0F7587KQG",
+        series_name="Primal Hunter",
+        sequence="4",
+        description="A catalogue description.",
+        publisher="Audible Studios",
+    )
+    fake = FakeCatalog(details={"B0CAT00001": product})
+    with client_for(
+        settings, user="alice", csrf="tok", audible_factory=lambda _settings: fake
+    ) as client:
+        page = client.get("/titles/B0CAT00001")
+        assert page.status_code == 200
+        assert "Catalogue Only" in page.text
+        assert "From the Audible catalogue — not tracked by a watch" in page.text
+        assert "A catalogue description." in page.text
+        assert 'href="/authors/Zogarth"' in page.text
+        assert 'href="/narrators/Felix%20Adler"' in page.text
+        assert 'href="/series/B0F7587KQG?name=Primal%20Hunter"' in page.text
+        assert 'action="/titles/B0CAT00001/reserve"' not in page.text
+        assert 'action="/titles/B0CAT00001/ignore"' not in page.text
+        assert "Reserve (I'll buy it)" not in page.text
+        assert "status-panel" not in page.text
+
+        missing = client.get("/titles/B0CAT99999")
+        assert missing.status_code == 404
+
+
+def test_watch_creation_prevents_duplicates_and_accepts_narrator(settings: Settings) -> None:
+    fake = FakeCatalog()
+    with client_for(
+        settings, user="alice", csrf="tok", audible_factory=lambda _settings: fake
+    ) as client:
+        first = client.post(
+            "/watches",
+            data={
+                "csrf": "tok",
+                "kind": "author",
+                "name": "Zogarth",
+                "asin": "",
+                "region": "de",
+                "languages": "german",
+                "next": "/authors/Zogarth",
+            },
+            follow_redirects=True,
+        )
+        assert "Watch added." in first.text
+        duplicate = client.post(
+            "/watches",
+            data={
+                "csrf": "tok",
+                "kind": "author",
+                "name": "  zogarth ",
+                "asin": "",
+                "region": "de",
+                "languages": "german",
+                "next": "/authors/Zogarth",
+            },
+            follow_redirects=True,
+        )
+        assert "Already following." in duplicate.text
+
+        bad_kind = client.post(
+            "/watches",
+            data={
+                "csrf": "tok",
+                "kind": "podcast",
+                "name": "Something",
+                "asin": "",
+                "region": "de",
+                "languages": "german",
+            },
+            follow_redirects=True,
+        )
+        assert "Choose author, narrator or series." in bad_kind.text
+
+        narrator = client.post(
+            "/watches",
+            data={
+                "csrf": "tok",
+                "kind": "narrator",
+                "name": "David Nathan",
+                "asin": "",
+                "region": "de",
+                "languages": "german",
+                "next": "/watched",
+            },
+            follow_redirects=True,
+        )
+        assert "Watch added." in narrator.text
+        assert "David Nathan" in narrator.text
+        assert 'href="/narrators/David%20Nathan"' in narrator.text
+        assert "Following 1 author, 1 narrator, 0 series" in narrator.text
+
+        conn = db.connect(settings.database_path)
+        try:
+            watches = db.list_watches(conn)
+        finally:
+            conn.close()
+        assert [(watch["kind"], watch["name"]) for watch in watches] == [
+            ("author", "Zogarth"),
+            ("narrator", "David Nathan"),
+        ]

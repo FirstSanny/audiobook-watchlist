@@ -20,8 +20,10 @@ from pydantic import ValidationError
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import db
+from . import catalog, db
+from .audible import ProductInfo
 from .auth import create_oauth, csrf_matches, new_csrf_token
+from .catalog import AudibleClientFactory, CatalogCache
 from .config import Settings, parse_language_list
 from .notify import NotifyError, send_ntfy
 from .scanner import load_effective_settings, run_scan
@@ -51,7 +53,7 @@ SEARCH_SORTS = (
 _ASIN_RE = re.compile(r"^[A-Z0-9]{10}$")
 _REGION_RE = re.compile(r"^[a-z0-9-]{2,8}$")
 _LANGUAGE_TOKEN_RE = re.compile(r"^[a-z0-9][a-z0-9 -]*$")
-_WATCH_KINDS = frozenset({"author", "series"})
+_WATCH_KINDS = frozenset({"author", "narrator", "series"})
 _NUMBER_RE = re.compile(r"^\d+(?:\.\d+)?$")
 
 
@@ -243,7 +245,125 @@ def _base_context(request: Request, conn: Any, current_user: str) -> dict[str, A
     }
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def _pluralize(count: int, singular: str, plural: str | None = None) -> str:
+    if count == 1:
+        return f"{count} {singular}"
+    return f"{count} {plural or singular + 's'}"
+
+
+def _default_language_text(active: Settings) -> str:
+    return ",".join(sorted(parse_language_list(active.audible_languages)))
+
+
+def _catalog_params(request: Request) -> dict[str, Any]:
+    return {
+        "client_factory": request.app.state.audible_factory,
+        "cache": request.app.state.catalog_cache,
+    }
+
+
+def _catalog_title_view(info: ProductInfo) -> dict[str, Any]:
+    release_date = info.release_date
+    release_text = ""
+    if release_date:
+        prefix = "Preorder · " if info.is_preorder else "Released "
+        release_text = prefix + _format_date(release_date)
+    title_text = info.title.strip()
+    return {
+        "asin": info.asin,
+        "title": info.title,
+        "subtitle": info.subtitle,
+        "authors": list(info.authors),
+        "narrators": list(info.narrators),
+        "series_name": info.series_name,
+        "series_asin": info.series_asin,
+        "sequence": info.sequence,
+        "language": info.language,
+        "release_date": release_date,
+        "release_date_display": _format_date(release_date or ""),
+        "release_text": release_text,
+        "is_preorder": info.is_preorder,
+        "cover_url": info.cover_url,
+        "cover_letter": title_text[:1].upper() or "?",
+        "runtime_length_min": info.runtime_length_min,
+        "runtime_text": _format_runtime(info.runtime_length_min),
+        "publisher": info.publisher,
+        "description": info.description,
+        "audible_url": info.audible_url,
+        "state": "",
+        "state_label": "",
+        "reserved_by": None,
+        "bought_by": None,
+        "ignored_by": None,
+        "abs_url": None,
+        "can_reserve": False,
+        "can_release": False,
+        "can_buy": False,
+        "can_ignore": False,
+        "catalog": True,
+    }
+
+
+def _merge_title_views(
+    local_views: list[dict[str, Any]], catalog_views: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Merge catalogue results into local title views; local rows win by ASIN."""
+    merged = list(local_views)
+    seen = {str(view["asin"]).upper() for view in merged}
+    for view in catalog_views:
+        asin = str(view["asin"]).upper()
+        if asin in seen:
+            continue
+        seen.add(asin)
+        merged.append(view)
+    return merged
+
+
+def _sort_views_by_release(views: list[dict[str, Any]]) -> None:
+    views.sort(
+        key=lambda view: (
+            str(view["release_date"] or ""),
+            str(view["title"]).casefold(),
+        ),
+        reverse=True,
+    )
+
+
+def _find_follow_watch(
+    watches: list[Any],
+    *,
+    kind: str,
+    name: str | None = None,
+    asin: str | None = None,
+) -> Any:
+    if kind == "series":
+        wanted_asin = (asin or "").strip().upper()
+        return next(
+            (
+                watch
+                for watch in watches
+                if watch["kind"] == "series"
+                and str(watch["asin"] or "").strip().upper() == wanted_asin
+            ),
+            None,
+        )
+    wanted_name = " ".join((name or "").split()).casefold()
+    return next(
+        (
+            watch
+            for watch in watches
+            if watch["kind"] == kind
+            and " ".join(str(watch["name"]).split()).casefold() == wanted_name
+        ),
+        None,
+    )
+
+
+def create_app(
+    settings: Settings | None = None,
+    *,
+    audible_factory: AudibleClientFactory | None = None,
+) -> FastAPI:
     settings = settings or Settings()
     if not logging.getLogger().handlers:
         logging.basicConfig(
@@ -281,6 +401,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     app.state.oauth = create_oauth(settings) if settings.oidc_configured else None
+    app.state.audible_factory = audible_factory
+    app.state.catalog_cache = CatalogCache()
     app.state.templates = templates
     app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
     app.add_middleware(LoginRequiredMiddleware)
@@ -373,26 +495,40 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ]
         finally:
             conn.close()
+        audible = catalog.new_on_audible(active, **_catalog_params(request))
+        context["audible_available"] = audible is not None
+        context["audible_titles"] = [_catalog_title_view(info) for info in (audible or [])]
         return templates.TemplateResponse(request=request, name="index.html", context=context)
 
     @app.get("/titles/{asin}", response_class=HTMLResponse)
     def title_detail(request: Request, asin: str) -> HTMLResponse:
         current_user = str(request.session.get("user") or "")
+        asin_key = asin.strip().upper()
+        row = None
         conn = db.connect(settings.database_path)
         try:
-            row = db.get_title(conn, asin.strip().upper())
-            if row is None:
-                raise HTTPException(status_code=404, detail="Title not found")
+            row = db.get_title(conn, asin_key)
             active = db.effective_settings(conn, settings)
             context = _base_context(request, conn, current_user)
+            if row is not None:
+                context.update(
+                    {
+                        "title": _title_view(row, current_user, active.abs_base_url),
+                        "next_path": request.url.path,
+                    }
+                )
+        finally:
+            conn.close()
+        if row is None:
+            info = catalog.product_by_asin(active, asin_key, **_catalog_params(request))
+            if info is None:
+                raise HTTPException(status_code=404, detail="Title not found")
             context.update(
                 {
-                    "title": _title_view(row, current_user, active.abs_base_url),
+                    "title": _catalog_title_view(info),
                     "next_path": request.url.path,
                 }
             )
-        finally:
-            conn.close()
         return templates.TemplateResponse(request=request, name="detail.html", context=context)
 
     @app.get("/watched", response_class=HTMLResponse)
@@ -401,16 +537,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         conn = db.connect(settings.database_path)
         try:
             active = db.effective_settings(conn, settings)
-            watches = db.list_watches(conn)
+            watches = [_watch_view(watch) for watch in db.list_watches(conn)]
             context = _base_context(request, conn, current_user)
+            groups = []
+            for kind, label in (
+                ("author", "Authors"),
+                ("narrator", "Narrators"),
+                ("series", "Series"),
+            ):
+                members = [watch for watch in watches if watch["kind"] == kind]
+                if members:
+                    groups.append({"kind": kind, "label": label, "watches": members})
+            counts = {
+                kind: sum(1 for watch in watches if watch["kind"] == kind)
+                for kind in ("author", "narrator", "series")
+            }
             context.update(
                 {
-                    "watches": [_watch_view(watch) for watch in watches],
+                    "watches": watches,
+                    "watch_groups": groups,
+                    "watch_counts": (
+                        "Following "
+                        f"{_pluralize(counts['author'], 'author')}, "
+                        f"{_pluralize(counts['narrator'], 'narrator')}, "
+                        f"{_pluralize(counts['series'], 'series')}"
+                    ),
                     "next_path": request.url.path,
                     "default_region": active.audible_region,
-                    "default_languages": ",".join(
-                        sorted(parse_language_list(active.audible_languages))
-                    ),
+                    "default_languages": _default_language_text(active),
                 }
             )
         finally:
@@ -420,7 +574,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/authors/{name}", response_class=HTMLResponse)
     def author_page(request: Request, name: str) -> HTMLResponse:
         current_user = str(request.session.get("user") or "")
-        wanted = name.casefold()
+        wanted = " ".join(name.split()).casefold()
         conn = db.connect(settings.database_path)
         try:
             active = db.effective_settings(conn, settings)
@@ -428,40 +582,94 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             matches = [
                 row
                 for row in rows
-                if any(author.casefold() == wanted for author in _json_list(row["authors"]))
+                if any(
+                    " ".join(author.split()).casefold() == wanted
+                    for author in _json_list(row["authors"])
+                )
             ]
             watches = db.list_watches(conn)
-            watch = next(
-                (
-                    w
-                    for w in watches
-                    if w["kind"] == "author" and str(w["name"]).casefold() == wanted
-                ),
-                None,
-            )
+            watch = _find_follow_watch(watches, kind="author", name=name)
+            watch_view = _watch_view(watch) if watch is not None else None
+            local_views = [_title_view(row, current_user, active.abs_base_url) for row in matches]
             context = _base_context(request, conn, current_user)
+            follow_next = "/authors/" + quote(name, safe="")
             context.update(
                 {
                     "author_name": name,
-                    "titles": [
-                        _title_view(row, current_user, active.abs_base_url) for row in matches
-                    ],
-                    "watch": _watch_view(watch) if watch is not None else None,
-                    "next_path": request.url.path,
+                    "titles": local_views,
+                    "watch": watch_view,
+                    "follow_kind": "author",
+                    "follow_name": name,
+                    "follow_asin": "",
+                    "follow_watch": watch_view,
+                    "follow_next": follow_next,
+                    "next_path": follow_next,
                     "default_region": active.audible_region,
-                    "default_languages": ",".join(
-                        sorted(parse_language_list(active.audible_languages))
-                    ),
+                    "default_languages": _default_language_text(active),
                 }
             )
         finally:
             conn.close()
+        live = catalog.author_titles(active, name, **_catalog_params(request))
+        context["catalog_unavailable"] = live is None
+        context["titles"] = _merge_title_views(
+            local_views, [_catalog_title_view(info) for info in (live or [])]
+        )
+        _sort_views_by_release(context["titles"])
         return templates.TemplateResponse(request=request, name="author.html", context=context)
 
+    @app.get("/narrators/{name}", response_class=HTMLResponse)
+    def narrator_page(request: Request, name: str) -> HTMLResponse:
+        current_user = str(request.session.get("user") or "")
+        wanted = " ".join(name.split()).casefold()
+        conn = db.connect(settings.database_path)
+        try:
+            active = db.effective_settings(conn, settings)
+            rows = db.list_titles(conn)
+            matches = [
+                row
+                for row in rows
+                if any(
+                    " ".join(narrator.split()).casefold() == wanted
+                    for narrator in _json_list(row["narrators"])
+                )
+            ]
+            watches = db.list_watches(conn)
+            watch = _find_follow_watch(watches, kind="narrator", name=name)
+            watch_view = _watch_view(watch) if watch is not None else None
+            local_views = [_title_view(row, current_user, active.abs_base_url) for row in matches]
+            context = _base_context(request, conn, current_user)
+            follow_next = "/narrators/" + quote(name, safe="")
+            context.update(
+                {
+                    "narrator_name": name,
+                    "titles": local_views,
+                    "watch": watch_view,
+                    "follow_kind": "narrator",
+                    "follow_name": name,
+                    "follow_asin": "",
+                    "follow_watch": watch_view,
+                    "follow_next": follow_next,
+                    "next_path": follow_next,
+                    "default_region": active.audible_region,
+                    "default_languages": _default_language_text(active),
+                }
+            )
+        finally:
+            conn.close()
+        live = catalog.narrator_titles(active, name, **_catalog_params(request))
+        context["catalog_unavailable"] = live is None
+        context["titles"] = _merge_title_views(
+            local_views, [_catalog_title_view(info) for info in (live or [])]
+        )
+        _sort_views_by_release(context["titles"])
+        return templates.TemplateResponse(request=request, name="narrator.html", context=context)
+
     @app.get("/series/{asin}", response_class=HTMLResponse)
-    def series_page(request: Request, asin: str) -> HTMLResponse:
+    def series_page(request: Request, asin: str, name: str | None = None) -> HTMLResponse:
         current_user = str(request.session.get("user") or "")
         series_key = asin.strip().upper()
+        query_name = " ".join((name or "").split())[:200]
         conn = db.connect(settings.database_path)
         try:
             active = db.effective_settings(conn, settings)
@@ -470,46 +678,124 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 for row in db.list_titles(conn)
                 if str(row["series_asin"] or "").strip().upper() == series_key
             ]
-            rows.sort(
-                key=lambda row: (
-                    _sequence_sort_key(row["sequence"]),
-                    str(row["title"] or "").casefold(),
-                )
-            )
             watches = db.list_watches(conn)
-            watch = next(
-                (
-                    w
-                    for w in watches
-                    if w["kind"] == "series" and str(w["asin"] or "").strip().upper() == series_key
-                ),
-                None,
-            )
-            series_name = (
-                str(watch["name"])
-                if watch is not None
-                else next(
-                    (str(row["series_name"]) for row in rows if row["series_name"]),
-                    series_key,
-                )
-            )
+            watch = _find_follow_watch(watches, kind="series", asin=series_key)
+            local_name = next((str(row["series_name"]) for row in rows if row["series_name"]), "")
+            watch_name = str(watch["name"]) if watch is not None else ""
+            series_name = query_name or watch_name or local_name or series_key
+            search_name = query_name or watch_name or local_name
+            local_views = [_title_view(row, current_user, active.abs_base_url) for row in rows]
+            watch_view = _watch_view(watch) if watch is not None else None
+            follow_next = request.url.path
+            if query_name:
+                follow_next += "?name=" + quote(query_name, safe="")
             context = _base_context(request, conn, current_user)
             context.update(
                 {
                     "series_name": series_name,
                     "series_asin": series_key,
-                    "titles": [_title_view(row, current_user, active.abs_base_url) for row in rows],
-                    "watch": _watch_view(watch) if watch is not None else None,
-                    "next_path": request.url.path,
+                    "titles": local_views,
+                    "watch": watch_view,
+                    "follow_kind": "series",
+                    "follow_name": series_name,
+                    "follow_asin": series_key,
+                    "follow_watch": watch_view,
+                    "follow_next": follow_next,
+                    "next_path": follow_next,
                     "default_region": active.audible_region,
-                    "default_languages": ",".join(
-                        sorted(parse_language_list(active.audible_languages))
-                    ),
+                    "default_languages": _default_language_text(active),
                 }
             )
         finally:
             conn.close()
+        live: list[ProductInfo] | None = None
+        attempted = bool(search_name)
+        if attempted:
+            live = catalog.series_titles(
+                active, series_key, search_name, **_catalog_params(request)
+            )
+        context["catalog_unavailable"] = attempted and live is None
+        merged = _merge_title_views(
+            local_views, [_catalog_title_view(info) for info in (live or [])]
+        )
+        merged.sort(
+            key=lambda view: (
+                _sequence_sort_key(view["sequence"]),
+                str(view["title"]).casefold(),
+            )
+        )
+        context["titles"] = merged
         return templates.TemplateResponse(request=request, name="series.html", context=context)
+
+    @app.get("/discover", response_class=HTMLResponse)
+    def discover_page(request: Request, q: str | None = None) -> HTMLResponse:
+        current_user = str(request.session.get("user") or "")
+        query = " ".join((q or "").split())
+        conn = db.connect(settings.database_path)
+        try:
+            active = db.effective_settings(conn, settings)
+            watch_views = [_watch_view(watch) for watch in db.list_watches(conn)]
+            context = _base_context(request, conn, current_user)
+        finally:
+            conn.close()
+        next_path = "/discover" + (f"?q={quote(query, safe='')}" if query else "")
+        context.update(
+            {
+                "q": query,
+                "next_path": next_path,
+                "default_region": active.audible_region,
+                "default_languages": _default_language_text(active),
+                "authors": [],
+                "narrators": [],
+                "series": [],
+                "titles": [],
+                "message": "",
+                "catalog_unavailable": False,
+            }
+        )
+        if not query:
+            return templates.TemplateResponse(
+                request=request, name="discover.html", context=context
+            )
+        found = catalog.discover_titles(active, query, **_catalog_params(request))
+        if found is None:
+            context["catalog_unavailable"] = True
+            return templates.TemplateResponse(
+                request=request, name="discover.html", context=context
+            )
+        context["titles"] = [_catalog_title_view(info) for info in found]
+        authors: dict[str, dict[str, Any]] = {}
+        narrators: dict[str, dict[str, Any]] = {}
+        series_entities: dict[str, dict[str, Any]] = {}
+        for info in found:
+            for author in info.authors:
+                key = " ".join(author.split()).casefold()
+                if not key or key in authors:
+                    continue
+                watch = _find_follow_watch(watch_views, kind="author", name=author)
+                authors[key] = {"name": author, "watch": watch}
+            for narrator in info.narrators:
+                key = " ".join(narrator.split()).casefold()
+                if not key or key in narrators:
+                    continue
+                watch = _find_follow_watch(watch_views, kind="narrator", name=narrator)
+                narrators[key] = {"name": narrator, "watch": watch}
+            if info.series_asin:
+                series_key = info.series_asin.upper()
+                if series_key in series_entities:
+                    continue
+                watch = _find_follow_watch(watch_views, kind="series", asin=series_key)
+                series_entities[series_key] = {
+                    "asin": series_key,
+                    "name": info.series_name or series_key,
+                    "watch": watch,
+                }
+        context["authors"] = list(authors.values())
+        context["narrators"] = list(narrators.values())
+        context["series"] = list(series_entities.values())
+        if not found:
+            context["message"] = "No catalogue titles matched your search."
+        return templates.TemplateResponse(request=request, name="discover.html", context=context)
 
     @app.get("/lists", response_class=HTMLResponse)
     def lists_page(request: Request) -> HTMLResponse:
@@ -872,7 +1158,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return RedirectResponse(target, status_code=303)
 
         if kind not in _WATCH_KINDS:
-            return warn("Choose author or series.")
+            return warn("Choose author, narrator or series.")
         if not name or len(name) > 200:
             return warn("Enter a name (at most 200 characters).")
         if asin and not _ASIN_RE.fullmatch(asin):
@@ -894,6 +1180,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         languages = ",".join(sorted(set(tokens)))
         conn = db.connect(settings.database_path)
         try:
+            if db.find_watch(conn, kind=kind, name=name, asin=asin or None) is not None:
+                _flash(request, "Already following.", "warning")
+                return RedirectResponse(target, status_code=303)
             db.create_watch(
                 conn,
                 kind=kind,
@@ -1026,6 +1315,7 @@ def _title_view(row: Any, current_user: str, abs_base_url: str) -> dict[str, Any
         "can_release": state == "reserved" and row["reserved_by"] == current_user,
         "can_buy": state == "reserved" and row["reserved_by"] == current_user,
         "can_ignore": state == "new",
+        "catalog": False,
     }
 
 
@@ -1035,14 +1325,17 @@ def _watch_view(row: Any) -> dict[str, Any]:
     name = str(row["name"])
     if kind == "author":
         name_url = "/authors/" + quote(name, safe="")
+    elif kind == "narrator":
+        name_url = "/narrators/" + quote(name, safe="")
     elif row["asin"]:
-        name_url = "/series/" + quote(str(row["asin"]), safe="")
+        name_url = "/series/" + quote(str(row["asin"]), safe="") + "?name=" + quote(name, safe="")
     else:
         name_url = ""
+    kind_labels = {"author": "Author", "narrator": "Narrator", "series": "Series"}
     return {
         "id": row["id"],
         "kind": kind,
-        "kind_label": "Author" if kind == "author" else "Series",
+        "kind_label": kind_labels.get(kind, kind.title()),
         "name": name,
         "name_url": name_url,
         "asin": row["asin"],

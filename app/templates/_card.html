@@ -6,7 +6,7 @@
       {% else %}
       <div class="cover cover-placeholder" aria-hidden="true">{{ t.cover_letter }}</div>
       {% endif %}
-      {% if t.state != 'new' %}
+      {% if not t.catalog and t.state != 'new' %}
       <span class="badge badge-{{ t.state }}">{{ t.state_label }}</span>
       {% endif %}
     </div>

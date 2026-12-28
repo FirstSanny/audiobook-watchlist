@@ -4,21 +4,8 @@
 <div class="page-head">
   <p class="eyebrow">Author</p>
   <h1>{{ author_name }}</h1>
-  {% if watch %}
-  <p class="watch-state">Watching
-    <span class="badge {{ 'badge-active' if watch.active else 'badge-paused' }}">{{ 'Active' if watch.active else 'Paused' }}</span>
-  </p>
-  {% else %}
-  <form method="post" action="/watches" class="inline-form">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
-    <input type="hidden" name="next" value="{{ next_path }}">
-    <input type="hidden" name="kind" value="author">
-    <input type="hidden" name="name" value="{{ author_name }}">
-    <input type="hidden" name="region" value="{{ default_region }}">
-    <input type="hidden" name="languages" value="{{ default_languages }}">
-    <button type="submit" class="button">Watch this author</button>
-  </form>
-  {% endif %}
+  {% include "_follow.html" %}
+  {% if catalog_unavailable %}<p class="muted">Live catalogue results are unavailable right now.</p>{% endif %}
 </div>
 
 {% if not titles %}

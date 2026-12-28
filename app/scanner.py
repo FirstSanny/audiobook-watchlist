@@ -14,6 +14,7 @@ from .audible import (
     AudibleClient,
     ProductInfo,
     matches_author,
+    matches_narrator,
     matches_series,
     parse_product,
     product_release_date,
@@ -105,6 +106,13 @@ def _collect_candidates(
                 product,
                 name=str(watch["name"]),
                 asin=watch["asin"],
+                languages=languages,
+            )
+        elif watch["kind"] == "narrator":
+            products = client.search_products(narrator=str(watch["name"]), page=page)
+            matches = lambda product: matches_narrator(  # noqa: E731
+                product,
+                name=str(watch["name"]),
                 languages=languages,
             )
         else:

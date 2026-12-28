@@ -30,6 +30,7 @@ def product(
     series_asin: str | None = "B0F7587KQG",
     series_title: str = "Primal Hunter",
     sequence: str = "12",
+    narrators: tuple[str, ...] = (),
 ) -> dict:
     authors = [{"name": author}]
     if author_asin:
@@ -37,7 +38,7 @@ def product(
     series = []
     if series_asin:
         series.append({"asin": series_asin, "title": series_title, "sequence": sequence})
-    return {
+    result: dict = {
         "asin": asin,
         "title": title,
         "language": language,
@@ -47,6 +48,9 @@ def product(
         "series": series,
         "product_images": {"500": "https://m.media-amazon.com/images/I/x.jpg"},
     }
+    if narrators:
+        result["narrators"] = [{"name": narrator} for narrator in narrators]
+    return result
 
 
 class FakeAudible:
@@ -62,11 +66,13 @@ class FakeAudible:
         self.details = details or {}
         self.fail_search = fail_search
         self.fail_detail = fail_detail or set()
-        self.search_calls: list[tuple[int, str | None, str | None]] = []
+        self.search_calls: list[tuple[int, str | None, str | None, str | None]] = []
         self.detail_calls: list[str] = []
 
-    def search_products(self, *, author=None, keywords=None, page: int = 0) -> list[dict]:
-        self.search_calls.append((page, author, keywords))
+    def search_products(
+        self, *, author=None, narrator=None, keywords=None, page: int = 0
+    ) -> list[dict]:
+        self.search_calls.append((page, author, keywords, narrator))
         if self.fail_search:
             raise AudibleError("search unavailable")
         return list(self.pages[page]) if page < len(self.pages) else []
@@ -243,7 +249,46 @@ def test_title_already_in_abs_is_present_without_digest(tmp_path, settings: Sett
     assert row["state"] == "present"
     assert row["abs_item_id"] == "abs-1"
     assert row["notified_at"] == "2026-12-25T06:30:00Z"
-    assert fake.search_calls == [(0, None, "Primal Hunter")]
+    assert fake.search_calls == [(0, None, "Primal Hunter", None)]
+
+
+def test_narrator_watch_filters_by_narrator_name_and_language(tmp_path, settings: Settings) -> None:
+    db.init_db(settings.database_path)
+    add_watch(settings, kind="narrator", name="David Nathan", languages="german")
+    match = product(
+        "B0NARR0001",
+        "Narrated Book",
+        "Some Author",
+        release="2027-04-01",
+        narrators=("David Nathan",),
+    )
+    other = product(
+        "B0NARR0002",
+        "Other Voice",
+        "Some Author",
+        release="2027-04-01",
+        narrators=("Someone Else",),
+    )
+    english = product(
+        "B0NARR0003",
+        "English Book",
+        "Some Author",
+        language="english",
+        release="2027-04-01",
+        narrators=("David Nathan",),
+    )
+    fake = FakeAudible(
+        [[match, other, english]],
+        {item["asin"]: item for item in (match, other, english)},
+    )
+    report = run_scan(settings, now=T1, audible_factory=lambda region: fake, mailer=FakeMailer())
+    assert report.watches_scanned == 1
+    assert report.titles_new == 1
+    assert report.watches_failed == 0
+    assert fake.search_calls == [(0, None, None, "David Nathan")]
+    assert fetch_title(settings, "B0NARR0001") is not None
+    assert fetch_title(settings, "B0NARR0002") is None
+    assert fetch_title(settings, "B0NARR0003") is None
 
 
 def test_second_scan_reconciles_arrival_once(tmp_path, settings: Settings) -> None:
