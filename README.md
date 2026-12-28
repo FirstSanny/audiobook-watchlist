@@ -2,8 +2,8 @@
 
 A small self-hosted web app that watches the Audible catalogue for new releases by
 author or series, matches them against an Audiobookshelf library, and coordinates
-who buys which title before a release. Login is via OpenID Connect; the app has no
-local user database.
+who buys which title before a release. Login is via OpenID Connect; signed-in users
+are recorded locally with a role (`admin` or `user`).
 
 It does not download anything. It reports new titles and tracks the path from
 `new` to `reserved` to `bought` to `present` in Audiobookshelf.
@@ -15,16 +15,21 @@ It does not download anything. It reports new titles and tracks the path from
 - Scans once a day (or from an external cron) through the unofficial Audible
   catalogue JSON API, paginates backwards in release date, and applies language,
   author ASIN and series ASIN filters on the client side.
-- Fetches product details for new ASINs: title, authors, series/sequence,
-  language, release date, preorder flag, cover.
+- Fetches product details for new ASINs: title, subtitle, authors, narrators,
+  series/sequence, language, release date, preorder flag, cover, runtime, publisher
+  and description.
 - Matches titles against an Audiobookshelf library by `media.metadata.asin`,
   falling back to normalized title plus author.
 - Sends one plain-text digest email when there are new titles or titles that
-  arrived in Audiobookshelf. It sends no mail when nothing changed.
+  arrived in Audiobookshelf. It sends no mail when nothing changed. Optional ntfy
+  push notifications cover the same events.
 - Records scan errors per watch and per scan, and sends an error email after
   three consecutive failed runs (`FAILURE_ALERT_AFTER`).
-- Provides a server-rendered page with tabs for `new`, `reserved`, `bought`,
-  `present` and `ignored`, plus watch management.
+- Provides a dark, Audible-style server-rendered UI with cover grids for new
+  titles, watch management, shelf lists, search, author/series pages and title
+  detail pages.
+- Adds roles (`admin`/`user`) and an admin-only `/settings` page for users,
+  Audiobookshelf, mail, ntfy push and Audible/scan settings.
 
 The Audible catalogue API is undocumented and can change or rate-limit without
 notice. Requests use retries with exponential backoff, and failures are stored in
@@ -32,8 +37,11 @@ the database and shown on the page instead of being swallowed.
 
 ## Pages and flow
 
-- `GET /` lists titles. Tabs filter by state: New, Reserved, Bought, Present,
-  Ignored.
+- `GET /` (**New**) shows a cover grid of titles in state `new`.
+- `GET /titles/{asin}` is the product-style detail page: cover, series/sequence,
+  titles, authors, narrators, release date (preorder marked), length, language,
+  publisher, description, links to Audible and Audiobookshelf, the current status
+  and the action buttons.
 - **Reserve (I'll buy it)** moves a `new` title to `reserved` with an atomic SQL
   update (`WHERE state = 'new'`). A second user sees who reserved it.
 - **Release reservation** and **Mark as bought** are only available to the user
@@ -42,11 +50,44 @@ the database and shown on the page instead of being swallowed.
   import); the next scan moves it to `present`.
 - **Ignore** moves a `new` title to `ignored`; ignored titles are never reported
   again.
-- Watches can be added, paused/resumed and deleted. Deleting a watch also deletes
-  its titles.
+- `GET /watched` lists author and series watches as cards with pause/resume,
+  delete and an **Add a watch** form. Deleting a watch also deletes its titles.
+- `GET /authors/{name}` and `GET /series/{asin}` show all known titles for an
+  author or series (series ordered numerically by sequence) and offer a watch
+  button when that author/series is not watched yet.
+- `GET /lists` groups titles into the shelves Reserved, Bought, Available in
+  Audiobookshelf and Ignored.
+- `GET /search?q=&sort=` searches title, subtitle, authors, series, ASIN and
+  publisher, and can sort by newest, oldest, title or author.
+- Action forms carry a `next` field so redirects return to the page the form was
+  submitted from; only local paths starting with a single `/` are accepted.
 - All routes except `/healthz` and the OIDC login/callback routes require a
   session. Every POST form carries a CSRF token stored in the signed session
   cookie.
+
+## Roles and settings
+
+The first user to log in becomes an admin. Further users get the `user` role
+unless their username is listed in `ADMIN_USERS` (comma-separated,
+case-insensitive) at first login; existing rows keep their role when they log in
+again. Roles are stored in the `users` table and can be changed on `/settings`.
+
+Only admins see the **Settings** navigation link and can open `/settings`;
+other users get `403`. The page manages:
+
+- Users and roles (the last admin cannot be demoted).
+- Audiobookshelf URL, API key and library.
+- SMTP host, port, user, password, sender and recipients.
+- ntfy push (enabled, URL, topic, token) with a **Send test push** button.
+- Audible defaults, maximum catalogue pages and scan time/timezone. The scan
+  scheduler on/off switch stays a deployment setting (`SCAN_ENABLED`).
+
+Settings saved on the page are stored in the `meta` table as `setting.<field>`
+and take precedence over environment variables for the UI, default watch
+values, scans, mail and push. Secret inputs are never rendered back into the
+page; leaving them blank keeps the stored value, and a **clear stored key**
+checkbox removes it. Values are validated with the same `Settings` model used
+for environment configuration.
 
 A watch starts with the current catalogue as baseline: only titles with a release
 date on or after the watch creation date (with one day of grace) are recorded.
@@ -115,6 +156,11 @@ All settings come from environment variables. Copy `.env.example` and adjust it.
 | `SCAN_TIME` | `06:30` | no | Daily scan time as `HH:MM` (24-hour). |
 | `SCAN_TIMEZONE` | `UTC` | no | IANA timezone for `SCAN_TIME`, for example `Europe/Berlin`. |
 | `FAILURE_ALERT_AFTER` | `3` | no | Consecutive failures before an error email is sent. |
+| `ADMIN_USERS` | empty | no | Comma-separated usernames (case-insensitive) that become `admin` on their first login. The first user ever to log in is always an admin. |
+| `NTFY_ENABLED` | `false` | no | Send ntfy push notifications after a scan with new or arrived titles. Can also be set on `/settings`. |
+| `NTFY_URL` | empty | no | ntfy server base URL, for example `https://ntfy.sh`. |
+| `NTFY_TOPIC` | empty | no | ntfy topic name. |
+| `NTFY_TOKEN` | empty | no | Optional ntfy access token sent as `Authorization: Bearer <token>`. |
 
 ## OIDC setup
 
@@ -123,8 +169,10 @@ Create a confidential OIDC client (Authorization Code flow) with:
 - Redirect URI: `<PUBLIC_URL>/auth/callback`
 - Scopes: `openid profile email`
 - A user claim named `preferred_username` (or set `OIDC_USERNAME_CLAIM` to your
-  provider's claim). The app uses this name for reservations and purchases; it
-  has no roles, so every authenticated user can reserve, buy and manage watches.
+  provider's claim). The app uses this name for reservations and purchases and
+  for the local user/role table. New users get the `user` role; the first user
+  becomes admin, and `ADMIN_USERS` can bootstrap additional admins. Admins can
+  manage roles on `/settings`.
 
 Set `OIDC_ISSUER`, `OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET`. Without them, pages
 redirect to `/auth/login`, which answers `503 OIDC is not configured.`
@@ -159,7 +207,10 @@ Each run:
    records arrivals.
 5. Sends one digest email for pending `new` titles and pending arrivals, then
    marks them notified. If SMTP fails, titles stay pending and the error is
-   shown on the page; the next successful run sends the digest.
+   shown on the page; the next successful run sends the digest. When ntfy push
+   is enabled and configured, a short push with counts and up to five titles is
+   sent as well; push failures are recorded as `last_push_error` and never abort
+   the scan.
 6. Sends an error email when a watch reaches `FAILURE_ALERT_AFTER` consecutive
    failures, or when the scan itself fails that many runs in a row.
 

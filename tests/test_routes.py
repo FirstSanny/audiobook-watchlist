@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, date
+from typing import Any
 
 from app import db
 from app.audible import parse_product
@@ -36,23 +37,38 @@ def make_title(
     watch_id: int,
     state: str = "new",
     title: str = "Primal Hunter 12",
+    subtitle: str | None = None,
     authors: tuple[str, ...] = ("Zogarth",),
+    narrators: tuple[str, ...] = (),
+    runtime_length_min: int | None = None,
+    publisher: str | None = None,
+    description: str | None = None,
     release: str = "2027-03-01",
     owner: str = "alice",
     abs_item_id: str | None = None,
+    series_name: str = "Primal Hunter",
+    series_asin: str = "B0F7587KQG",
+    sequence: str = "12",
 ) -> None:
-    info = parse_product(
-        {
-            "asin": asin,
-            "title": title,
-            "language": "german",
-            "release_date": release,
-            "authors": [{"name": author} for author in authors],
-            "series": [{"asin": "B0F7587KQG", "title": "Primal Hunter", "sequence": "12"}],
-        },
-        region="de",
-        today=date(2026, 12, 25),
-    )
+    product: dict[str, Any] = {
+        "asin": asin,
+        "title": title,
+        "language": "german",
+        "release_date": release,
+        "authors": [{"name": author} for author in authors],
+        "series": [{"asin": series_asin, "title": series_name, "sequence": sequence}],
+    }
+    if subtitle is not None:
+        product["subtitle"] = subtitle
+    if narrators:
+        product["narrators"] = [{"name": narrator} for narrator in narrators]
+    if runtime_length_min is not None:
+        product["runtime_length_min"] = runtime_length_min
+    if publisher is not None:
+        product["publisher_name"] = publisher
+    if description is not None:
+        product["publisher_summary"] = description
+    info = parse_product(product, region="de", today=date(2026, 12, 25))
     conn = db.connect(settings.database_path)
     try:
         db.insert_title(
@@ -85,49 +101,402 @@ def get_title(settings: Settings, asin: str):
         conn.close()
 
 
-def test_index_lists_titles_tabs_and_links(settings: Settings) -> None:
+def test_new_page_shows_grid_and_empty_state(settings: Settings) -> None:
+    with client_for(settings, user="alice", csrf="tok") as client:
+        empty = client.get("/")
+        assert empty.status_code == 200
+        assert "No new titles right now" in empty.text
+        assert 'href="/watched"' in empty.text
+        assert 'href="/lists"' in empty.text
+        assert 'action="/search"' in empty.text
+
+        watch_id = make_watch(settings)
+        make_title(settings, "B0TEST0001", watch_id=watch_id, title="New Book")
+        make_title(
+            settings, "B0TEST0002", watch_id=watch_id, state="reserved", title="Reserved Book"
+        )
+        page = client.get("/?state=reserved")
+        assert page.status_code == 200
+        assert "New Book" in page.text
+        assert "Reserved Book" not in page.text
+        assert 'href="/titles/B0TEST0001"' in page.text
+        assert "Zogarth" in page.text
+        assert "Preorder · 1 Mar 2027" in page.text
+        assert "Preorder" in page.text
+        assert "badge-new" not in page.text
+
+
+def test_title_detail_shows_product_facts_and_actions(settings: Settings) -> None:
     active = settings.model_copy(update={"abs_base_url": "https://abs.example.com"})
     with client_for(active, user="alice", csrf="tok") as client:
         watch_id = make_watch(active)
-        make_title(active, "B0TEST0001", watch_id=watch_id, state="new", title="New Book")
-        make_title(active, "B0TEST0002", watch_id=watch_id, state="reserved", title="Reserved Book")
         make_title(
             active,
-            "B0TEST0003",
+            "B0TEST0001",
+            watch_id=watch_id,
+            title="Primal Hunter 12",
+            subtitle="Teil 12",
+            authors=("Zogarth",),
+            narrators=("Felix Adler", "Mia Müller"),
+            runtime_length_min=452,
+            publisher="Audible Studios",
+            description="Line one.\nLine two.",
+        )
+        make_title(
+            active,
+            "B0TEST0002",
             watch_id=watch_id,
             state="present",
             title="Present Book",
             abs_item_id="abs-42",
         )
-        page = client.get("/")
+        page = client.get("/titles/B0TEST0001")
         assert page.status_code == 200
-        assert "New Book" in page.text and "Reserved Book" in page.text
-        assert "Present Book" in page.text
-        assert "reserved by alice" in page.text
-        assert "Open in Audiobookshelf" in page.text
-        assert "https://abs.example.com/item/abs-42" in page.text
+        assert "Primal Hunter 12" in page.text
+        assert "Teil 12" in page.text
+        assert 'href="/series/B0F7587KQG"' in page.text
+        assert "#12" in page.text
+        assert 'href="/authors/Zogarth"' in page.text
+        assert "Narrated by Felix Adler, Mia Müller" in page.text
+        assert "1 Mar 2027" in page.text
+        assert "Preorder" in page.text
+        assert "7 hrs 32 mins" in page.text
+        assert "german" in page.text
+        assert "Audible Studios" in page.text
+        assert "Line one. Line two." in page.text
+        assert "View on Audible" in page.text
         assert "https://www.audible.de/pd/B0TEST0001" in page.text
-        assert "Add a watch" in page.text
+        assert "Open in Audiobookshelf" not in page.text
+        assert "Reserve (I'll buy it)" in page.text
+        assert "Ignore" in page.text
+        assert "Release reservation" not in page.text
+        assert "Mark as bought" not in page.text
+        assert 'action="/titles/B0TEST0001/reserve"' in page.text
+        assert 'name="next" value="/titles/B0TEST0001"' in page.text
+        assert 'name="csrf" value="tok"' in page.text
+
+        present = client.get("/titles/B0TEST0002")
+        assert "Open in Audiobookshelf" in present.text
+        assert "https://abs.example.com/item/abs-42" in present.text
+        assert "Available in Audiobookshelf" in present.text
+        assert 'action="/titles/B0TEST0002/reserve"' not in present.text
+
+        missing = client.get("/titles/B0MISSING1")
+        assert missing.status_code == 404
+
+
+def test_title_detail_actions_depend_on_reserver(settings: Settings) -> None:
+    with client_for(settings, user="alice", csrf="tok") as client:
+        watch_id = make_watch(settings)
+        make_title(settings, "B0TEST0001", watch_id=watch_id, owner="alice")
+        make_title(settings, "B0TEST0002", watch_id=watch_id, state="reserved", owner="alice")
+        reserved = client.get("/titles/B0TEST0002")
+        assert "reserved by" in reserved.text and "alice" in reserved.text
+        assert "Release reservation" in reserved.text
+        assert "Mark as bought" in reserved.text
+        assert "Reserve (I'll buy it)" not in reserved.text
+        assert 'action="/titles/B0TEST0002/release"' in reserved.text
+        assert 'action="/titles/B0TEST0002/bought"' in reserved.text
+
+        set_session(client, settings, user="bob", csrf="tok2")
+        other = client.get("/titles/B0TEST0002")
+        assert "reserved by" in other.text and "alice" in other.text
+        assert "Release reservation" not in other.text
+        assert "Mark as bought" not in other.text
+
+        client.post(
+            "/titles/B0TEST0002/bought",
+            data={"csrf": "tok2", "next": "/titles/B0TEST0002"},
+            follow_redirects=False,
+        )
+        assert get_title(settings, "B0TEST0002")["state"] == "reserved"
+
+        set_session(client, settings, user="alice", csrf="tok")
+        response = client.post(
+            "/titles/B0TEST0002/reserve",
+            data={"csrf": "tok", "next": "/titles/B0TEST0001"},
+            follow_redirects=False,
+        )
+        assert response.status_code == 303
+        assert response.headers["location"] == "/titles/B0TEST0001"
+
+
+def test_lists_page_has_shelves_and_empty_lines(settings: Settings) -> None:
+    with client_for(settings, user="alice", csrf="tok") as client:
+        watch_id = make_watch(settings)
+        make_title(settings, "B0TEST0001", watch_id=watch_id, title="New Book")
+        empty = client.get("/lists")
+        assert "Reserved" in empty.text
+        assert "Bought" in empty.text
+        assert "Available in Audiobookshelf" in empty.text
+        assert "Ignored" in empty.text
+        assert empty.text.count("No titles here.") == 4
+        assert "New Book" not in empty.text
+
+        make_title(settings, "B0TEST0002", watch_id=watch_id, state="reserved", title="Res Book")
+        make_title(settings, "B0TEST0003", watch_id=watch_id, state="bought", title="Bought Book")
+        make_title(
+            settings,
+            "B0TEST0004",
+            watch_id=watch_id,
+            state="present",
+            title="Present Book",
+            abs_item_id="abs-1",
+        )
+        make_title(settings, "B0TEST0005", watch_id=watch_id, state="ignored", title="Ignored Book")
+        page = client.get("/lists")
+        assert page.text.count("No titles here.") == 0
+        for title in ("Res Book", "Bought Book", "Present Book", "Ignored Book"):
+            assert title in page.text
+        assert "Res Book" in page.text
+        assert "New Book" not in page.text
+        assert "badge-reserved" in page.text
+        assert "badge-bought" in page.text
+        assert "badge-present" in page.text
+        assert "badge-ignored" in page.text
+        assert page.text.count('<span class="count">1</span>') == 4
+
+
+def test_watched_page_cards_and_add_form(settings: Settings) -> None:
+    with client_for(settings, user="alice", csrf="tok") as client:
+        empty = client.get("/watched")
+        assert "No watches yet" in empty.text
+        assert "Add a watch" in empty.text
+        assert "<details" in empty.text
+
+        author_id = make_watch(settings, kind="author", name="Zogarth", asin=None)
+        series_id = make_watch(settings, kind="series", name="Primal Hunter")
+        conn = db.connect(settings.database_path)
+        try:
+            db.set_watch_active(conn, series_id, False)
+            db.record_watch_failure(conn, author_id, "boom")
+        finally:
+            conn.close()
+
+        page = client.get("/watched")
+        assert "Zogarth" in page.text
+        assert 'href="/authors/Zogarth"' in page.text
+        assert 'href="/series/B0F7587KQG"' in page.text
+        assert "Primal Hunter" in page.text
+        assert "Author" in page.text and "Series" in page.text
+        assert "B0F7587KQG" in page.text
+        assert "Paused" in page.text and "Active" in page.text
+        assert "Last error: boom" in page.text
+        assert "Pause" in page.text and "Resume" in page.text
+        assert f'action="/watches/{author_id}/toggle"' in page.text
+        assert f'action="/watches/{author_id}/delete"' in page.text
+        assert 'name="next" value="/watched"' in page.text
+        assert 'value="english,german"' in page.text
+        assert 'action="/watches"' in page.text
+
+
+def test_author_page_matches_case_insensitively_and_watch_form(settings: Settings) -> None:
+    with client_for(settings, user="alice", csrf="tok") as client:
+        watch_id = make_watch(settings, kind="author", name="Zogarth", asin=None)
+        make_title(settings, "B0TEST0001", watch_id=watch_id, title="Book One")
+        make_title(
+            settings,
+            "B0TEST0002",
+            watch_id=watch_id,
+            title="Book Two",
+            authors=("zogarth",),
+            sequence="2",
+        )
+        make_title(
+            settings,
+            "B0TEST0003",
+            watch_id=watch_id,
+            title="Other Book",
+            authors=("Someone Else",),
+        )
+        page = client.get("/authors/ZOGARTH")
+        assert page.status_code == 200
+        assert "Book One" in page.text and "Book Two" in page.text
+        assert "Other Book" not in page.text
+        assert "Watching" in page.text
         assert "Active" in page.text
+        assert "Watch this author" not in page.text
 
-        new_page = client.get("/?state=new")
-        assert "New Book" in new_page.text
-        assert "Reserved Book" not in new_page.text
-        assert "Present Book" not in new_page.text
+        other_id = make_watch(settings, kind="author", name="Other Watcher", asin=None)
+        make_title(
+            settings,
+            "B0TEST0004",
+            watch_id=other_id,
+            title="Nobody Book",
+            authors=("Nobody",),
+        )
+        form_page = client.get("/authors/Nobody")
+        assert "Watch this author" in form_page.text
+        assert 'action="/watches"' in form_page.text
+        assert 'name="kind" value="author"' in form_page.text
+        assert 'name="name" value="Nobody"' in form_page.text
+        assert 'name="next" value="/authors/Nobody"' in form_page.text
+        assert 'name="region" value="de"' in form_page.text
+        assert 'name="languages" value="english,german"' in form_page.text
 
-        reserved_page = client.get("/?state=reserved")
-        assert "Reserved Book" in reserved_page.text
-        assert "New Book" not in reserved_page.text
-        assert "Release reservation" in reserved_page.text
-        assert "Mark as bought" in reserved_page.text
-        assert "Reserve (I&#39;ll buy it)" not in reserved_page.text
+        created = client.post(
+            "/watches",
+            data={
+                "csrf": "tok",
+                "kind": "author",
+                "name": "Nobody",
+                "asin": "",
+                "region": "de",
+                "languages": "german",
+                "next": "/authors/Nobody",
+            },
+            follow_redirects=True,
+        )
+        assert "Watch added." in created.text
+        assert "Watching" in created.text
 
-        present_page = client.get("/?state=present")
-        assert "Present Book" in present_page.text
-        assert "Open in Audiobookshelf" in present_page.text
+        unknown = client.get("/authors/Unknown%20Person")
+        assert "No titles by this author yet." in unknown.text
+        assert "Watch this author" in unknown.text
 
 
-def test_index_escapes_user_and_catalogue_content(settings: Settings) -> None:
+def test_series_page_orders_numerically_and_watch_form(settings: Settings) -> None:
+    with client_for(settings, user="alice", csrf="tok") as client:
+        watch_id = make_watch(settings, kind="author", name="Zogarth", asin=None)
+        make_title(
+            settings,
+            "B0TEST0001",
+            watch_id=watch_id,
+            title="Primal Hunter 10",
+            sequence="10",
+            release="2027-03-01",
+        )
+        make_title(
+            settings,
+            "B0TEST0002",
+            watch_id=watch_id,
+            title="Primal Hunter 2",
+            sequence="2",
+            release="2027-03-01",
+        )
+        make_title(
+            settings,
+            "B0TEST0003",
+            watch_id=watch_id,
+            title="Primal Hunter Extras",
+            sequence="Extras",
+            release="2027-03-01",
+        )
+        make_title(
+            settings,
+            "B0TEST0004",
+            watch_id=watch_id,
+            title="Other Series",
+            series_name="Other",
+            series_asin="B0OTHER001",
+            sequence="1",
+        )
+        page = client.get("/series/b0f7587kqg")
+        assert page.status_code == 200
+        assert "Primal Hunter" in page.text
+        assert "Primal Hunter 2" in page.text
+        assert "Primal Hunter 10" in page.text
+        assert "Primal Hunter Extras" in page.text
+        assert "Other Series" not in page.text
+        assert page.text.index("Primal Hunter 2") < page.text.index("Primal Hunter 10")
+        assert page.text.index("Primal Hunter 10") < page.text.index("Primal Hunter Extras")
+        assert "Watch this series" in page.text
+        assert 'name="kind" value="series"' in page.text
+        assert 'name="asin" value="B0F7587KQG"' in page.text
+        assert 'name="name" value="Primal Hunter"' in page.text
+        assert 'name="next" value="/series/b0f7587kqg"' in page.text
+
+        make_watch(settings, kind="series", name="Primal Hunter", asin="B0F7587KQG")
+        watching = client.get("/series/B0F7587KQG")
+        assert "Watching" in watching.text
+        assert "Watch this series" not in watching.text
+
+        empty = client.get("/series/B0MISSING9")
+        assert "No titles in this series yet." in empty.text
+
+
+def test_search_filters_and_sorts(settings: Settings) -> None:
+    with client_for(settings, user="alice", csrf="tok") as client:
+        watch_id = make_watch(settings, kind="author", name="Mix", asin=None)
+        make_title(
+            settings,
+            "B0TEST0001",
+            watch_id=watch_id,
+            title="Alpha Book",
+            authors=("Zed Author",),
+            publisher="Zeta Press",
+            release="2026-01-01",
+            series_name="Alpha",
+        )
+        make_title(
+            settings,
+            "B0TEST0002",
+            watch_id=watch_id,
+            title="Zeta Book",
+            authors=("Amy Author",),
+            publisher="ACME Press",
+            release="2028-06-15",
+            series_name="Zeta",
+        )
+        make_title(
+            settings,
+            "B0TEST0003",
+            watch_id=watch_id,
+            title="Middle Book",
+            authors=("Amy Author",),
+            publisher="Mid Press",
+            release="2027-01-01",
+            series_name="Middle",
+        )
+
+        empty = client.get("/search")
+        assert "Search titles by name" in empty.text
+        assert "Alpha Book" not in empty.text
+
+        by_title = client.get("/search", params={"q": "ALPHA"})
+        assert "Alpha Book" in by_title.text
+        assert "Zeta Book" not in by_title.text
+
+        by_author = client.get("/search", params={"q": "amy author"})
+        assert "Zeta Book" in by_author.text
+        assert "Middle Book" in by_author.text
+        assert "Alpha Book" not in by_author.text
+
+        by_publisher = client.get("/search", params={"q": "acme"})
+        assert "Zeta Book" in by_publisher.text
+        assert "Alpha Book" not in by_publisher.text
+
+        by_asin = client.get("/search", params={"q": "B0TEST0001"})
+        assert "Alpha Book" in by_asin.text
+        assert "Zeta Book" not in by_asin.text
+
+        by_series = client.get("/search", params={"q": "middle"})
+        assert "Middle Book" in by_series.text
+
+        newest = client.get("/search", params={"q": "book", "sort": "newest"})
+        assert newest.text.index("Zeta Book") < newest.text.index("Middle Book")
+        assert newest.text.index("Middle Book") < newest.text.index("Alpha Book")
+        assert '<option value="newest" selected>' in newest.text
+
+        oldest = client.get("/search", params={"q": "book", "sort": "oldest"})
+        assert oldest.text.index("Alpha Book") < oldest.text.index("Middle Book")
+        assert oldest.text.index("Middle Book") < oldest.text.index("Zeta Book")
+        assert '<option value="oldest" selected>' in oldest.text
+
+        by_sort_title = client.get("/search", params={"q": "book", "sort": "title"})
+        assert by_sort_title.text.index("Alpha Book") < by_sort_title.text.index("Middle Book")
+        assert by_sort_title.text.index("Middle Book") < by_sort_title.text.index("Zeta Book")
+
+        by_sort_author = client.get("/search", params={"q": "book", "sort": "author"})
+        assert by_sort_author.text.index("Middle Book") < by_sort_author.text.index("Zeta Book")
+        assert by_sort_author.text.index("Zeta Book") < by_sort_author.text.index("Alpha Book")
+
+        no_match = client.get("/search", params={"q": "does-not-exist"})
+        assert "No titles matched your search." in no_match.text
+        assert 'href="/titles/' not in no_match.text
+
+
+def test_escaping_of_user_and_catalogue_content(settings: Settings) -> None:
     with client_for(settings, user="alice", csrf="tok") as client:
         watch_id = make_watch(
             settings, kind="author", name="<img src=x onerror=alert(1)>", asin=None
@@ -138,16 +507,84 @@ def test_index_escapes_user_and_catalogue_content(settings: Settings) -> None:
             watch_id=watch_id,
             title="<script>alert(1)</script>",
             authors=("<b>mallory</b>",),
+            publisher="<i>bad publisher</i>",
+            state="new",
+        )
+        make_title(
+            settings,
+            "B0TEST0002",
+            watch_id=watch_id,
+            title="Escaped Owner",
             state="reserved",
             owner="<b>mallory</b>",
         )
         page = client.get("/")
-    assert "<script>alert(1)</script>" not in page.text
-    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in page.text
-    assert "<img src=x onerror=alert(1)>" not in page.text
-    assert "&lt;img src=x onerror=alert(1)&gt;" in page.text
-    assert "<b>mallory</b>" not in page.text
-    assert "&lt;b&gt;mallory&lt;/b&gt;" in page.text
+        assert "<script>alert(1)</script>" not in page.text
+        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in page.text
+        assert "<b>mallory</b>" not in page.text
+        assert "&lt;b&gt;mallory&lt;/b&gt;" in page.text
+
+        detail = client.get("/titles/B0TEST0001")
+        assert "<i>bad publisher</i>" not in detail.text
+        assert "&lt;i&gt;bad publisher&lt;/i&gt;" in detail.text
+
+        watched = client.get("/watched")
+        assert "<img src=x onerror=alert(1)>" not in watched.text
+        assert "&lt;img src=x onerror=alert(1)&gt;" in watched.text
+
+        lists = client.get("/lists")
+        assert "Escaped Owner" in lists.text
+        owner_detail = client.get("/titles/B0TEST0002")
+        assert "reserved by" in owner_detail.text
+        assert "&lt;b&gt;mallory&lt;/b&gt;" in owner_detail.text
+        assert "<b>mallory</b>" not in owner_detail.text
+
+
+def test_next_redirect_only_accepts_local_paths(settings: Settings) -> None:
+    with client_for(settings, user="alice", csrf="tok") as client:
+        watch_id = make_watch(settings)
+        make_title(settings, "B0TEST0001", watch_id=watch_id)
+
+        local = client.post(
+            "/titles/B0TEST0001/reserve",
+            data={"csrf": "tok", "next": "/titles/B0TEST0001"},
+            follow_redirects=False,
+        )
+        assert local.status_code == 303
+        assert local.headers["location"] == "/titles/B0TEST0001"
+
+        back = client.post(
+            "/titles/B0TEST0001/release",
+            data={"csrf": "tok", "next": "//evil.example/path"},
+            follow_redirects=False,
+        )
+        assert back.status_code == 303
+        assert back.headers["location"] == "/"
+        assert get_title(settings, "B0TEST0001")["state"] == "new"
+
+        external = client.post(
+            "/titles/B0TEST0001/reserve",
+            data={"csrf": "tok", "next": "https://evil.example/"},
+            follow_redirects=False,
+        )
+        assert external.status_code == 303
+        assert external.headers["location"] == "/"
+
+        watch_redirect = client.post(
+            "/watches",
+            data={
+                "csrf": "tok",
+                "kind": "series",
+                "name": "Primal Hunter",
+                "asin": "B0F7587KQG",
+                "region": "de",
+                "languages": "german",
+                "next": "//evil.example",
+            },
+            follow_redirects=False,
+        )
+        assert watch_redirect.status_code == 303
+        assert watch_redirect.headers["location"] == "/watched"
 
 
 def test_create_watch_validation_and_success(settings: Settings) -> None:
@@ -348,7 +785,7 @@ def test_release_and_ignore_flow(settings: Settings) -> None:
             "/titles/B0TEST0001/ignore", data={"csrf": "tok"}, follow_redirects=True
         )
         assert "Only new titles can be ignored." in again.text
-        page = client.get("/?state=ignored")
+        page = client.get("/titles/B0TEST0001")
         assert "ignored by alice" in page.text
 
 

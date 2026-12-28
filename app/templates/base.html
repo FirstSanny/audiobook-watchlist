@@ -3,34 +3,52 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Audiobook Watchlist</title>
+  <title>{% block title %}Audiobook Watchlist{% endblock %}</title>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-<header>
-  <h1>Audiobook Watchlist</h1>
-  {% if user %}
-  <div class="account">
-    <span class="user">{{ user }}</span>
-    <form method="post" action="/auth/logout">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <button type="submit" class="link-button">Log out</button>
+<header class="site-header">
+  <div class="header-inner">
+    <a class="brand" href="/">Audiobook Watchlist</a>
+    <nav class="site-nav" aria-label="Main navigation">
+      <a href="/" {% if request.url.path == '/' %}aria-current="page"{% endif %}>New</a>
+      <a href="/watched" {% if request.url.path == '/watched' %}aria-current="page"{% endif %}>Watched</a>
+      <a href="/lists" {% if request.url.path == '/lists' %}aria-current="page"{% endif %}>Lists</a>
+      {% if is_admin %}<a href="/settings" {% if request.url.path == '/settings' %}aria-current="page"{% endif %}>Settings</a>{% endif %}
+    </nav>
+    <form class="search-form" method="get" action="/search" role="search">
+      <label class="visually-hidden" for="header-search">Search titles</label>
+      <input id="header-search" type="search" name="q" value="{{ q|default('') }}" placeholder="Search titles">
+      <button type="submit" class="button secondary">Search</button>
     </form>
+    {% if user %}
+    <div class="account">
+      <span class="user-name">{{ user }}</span>
+      <form method="post" action="/auth/logout">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button type="submit" class="link-button">Log out</button>
+      </form>
+    </div>
+    {% endif %}
   </div>
-  {% endif %}
 </header>
-<main>
-{% block content %}{% endblock %}
+<main id="main">
+  {% if flash %}
+  <p class="flash {{ flash.level }}" role="status">{{ flash.message }}</p>
+  {% endif %}
+  {% block content %}{% endblock %}
 </main>
-<footer>
+<footer class="site-footer">
   {% if meta.last_scan_at %}
   <span>Last scan: {{ meta.last_scan_at }}</span>
   {% else %}
   <span>No completed scan yet.</span>
   {% endif %}
   {% if meta.last_digest_at %}<span>Last digest: {{ meta.last_digest_at }}</span>{% endif %}
+  {% if meta.last_push_at %}<span>Last push: {{ meta.last_push_at }}</span>{% endif %}
   {% if meta.last_scan_error %}<span class="error">Scan error: {{ meta.last_scan_error }}</span>{% endif %}
   {% if meta.last_mail_error %}<span class="error">Mail error: {{ meta.last_mail_error }}</span>{% endif %}
+  {% if meta.last_push_error %}<span class="error">Push error: {{ meta.last_push_error }}</span>{% endif %}
 </footer>
 </body>
 </html>

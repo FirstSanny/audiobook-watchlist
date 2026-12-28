@@ -1,0 +1,19 @@
+<article class="card">
+  <a class="card-link" href="/titles/{{ t.asin }}">
+    <div class="cover-wrap">
+      {% if t.cover_url %}
+      <img class="cover" src="{{ t.cover_url }}" alt="" loading="lazy" referrerpolicy="no-referrer">
+      {% else %}
+      <div class="cover cover-placeholder" aria-hidden="true">{{ t.cover_letter }}</div>
+      {% endif %}
+      {% if t.state != 'new' %}
+      <span class="badge badge-{{ t.state }}">{{ t.state_label }}</span>
+      {% endif %}
+    </div>
+    <div class="card-body">
+      <h3 class="card-title">{{ t.title }}</h3>
+      {% if t.authors %}<p class="card-authors">{{ t.authors|join(', ') }}</p>{% endif %}
+      {% if t.release_text %}<p class="card-release">{{ t.release_text }}</p>{% endif %}
+    </div>
+  </a>
+</article>

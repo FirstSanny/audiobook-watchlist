@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Lists · Audiobook Watchlist{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Lists</h1>
+  <p class="lede">Titles grouped by where they are in the buying and library flow.</p>
+</div>
+
+{% for shelf in shelves %}
+<section class="shelf" id="{{ shelf.key }}">
+  <h2>{{ shelf.label }} <span class="count">{{ shelf.count }}</span></h2>
+  {% if shelf.titles %}
+  <div class="grid">
+    {% for t in shelf.titles %}
+    {% include "_card.html" %}
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="empty">No titles here.</p>
+  {% endif %}
+</section>
+{% endfor %}
+{% endblock %}

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import re
 import time
 from collections.abc import Callable
@@ -19,7 +20,15 @@ RESPONSE_GROUPS = (
 )
 _ASIN_RE = re.compile(r"^[A-Z0-9]{10}$")
 _DATE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})")
+_TAG_RE = re.compile(r"<[^>]+>")
 _RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
+_DESCRIPTION_KEYS = (
+    "publisher_summary",
+    "description",
+    "product_description",
+    "merchandising_summary",
+)
+_DESCRIPTION_MAX_LENGTH = 4000
 
 
 class AudibleError(RuntimeError):
@@ -40,6 +49,10 @@ class ProductInfo:
     is_preorder: bool
     cover_url: str | None
     audible_url: str
+    narrators: tuple[str, ...] = ()
+    runtime_length_min: int | None = None
+    publisher: str | None = None
+    description: str | None = None
 
 
 def parse_date(value: Any) -> str | None:
@@ -132,6 +145,62 @@ def should_stop_paging(
     return bool(dates) and min(dates) < cutoff_date
 
 
+def _plain_text(value: Any, *, max_length: int = _DESCRIPTION_MAX_LENGTH) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = html.unescape(_TAG_RE.sub(" ", value))
+    text = " ".join(text.split())
+    if not text:
+        return None
+    if len(text) > max_length:
+        text = text[:max_length].rstrip()
+    return text
+
+
+def _narrator_names(product: dict[str, Any]) -> tuple[str, ...]:
+    narrators = product.get("narrators")
+    if not isinstance(narrators, list):
+        return ()
+    names: list[str] = []
+    for entry in narrators:
+        if isinstance(entry, dict):
+            name = str(entry.get("name") or "").strip()
+        elif isinstance(entry, str):
+            name = entry.strip()
+        else:
+            name = ""
+        if name:
+            names.append(name)
+    return tuple(names)
+
+
+def _positive_int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    if isinstance(value, str) and value.strip().isdigit():
+        parsed = int(value.strip())
+        return parsed if parsed > 0 else None
+    return None
+
+
+def _publisher_name(product: dict[str, Any]) -> str | None:
+    for key in ("publisher_name", "publication_name"):
+        value = product.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _description(product: dict[str, Any]) -> str | None:
+    for key in _DESCRIPTION_KEYS:
+        text = _plain_text(product.get(key))
+        if text:
+            return text
+    return None
+
+
 def _cover_url(product: dict[str, Any]) -> str | None:
     images = product.get("product_images")
     if not isinstance(images, dict):
@@ -209,6 +278,10 @@ def parse_product(
         is_preorder=is_preorder,
         cover_url=_cover_url(product),
         audible_url=f"https://www.{audible_domain(region)}/pd/{asin}",
+        narrators=_narrator_names(product),
+        runtime_length_min=_positive_int(product.get("runtime_length_min")),
+        publisher=_publisher_name(product),
+        description=_description(product),
     )
 
 

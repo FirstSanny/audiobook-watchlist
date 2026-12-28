@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Search · Audiobook Watchlist{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Search</h1>
+</div>
+
+<form method="get" action="/search" class="search-page-form">
+  <label>Search
+    <input type="search" name="q" value="{{ q }}" placeholder="Title, author, series, ASIN, publisher">
+  </label>
+  <label>Sort
+    <select name="sort">
+      {% for option in sorts %}
+      <option value="{{ option.value }}" {% if option.value == sort %}selected{% endif %}>{{ option.label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <button type="submit" class="button">Search</button>
+</form>
+
+{% if message %}
+<p class="empty">{{ message }}</p>
+{% endif %}
+
+{% if titles %}
+<div class="grid">
+  {% for t in titles %}
+  {% include "_card.html" %}
+  {% endfor %}
+</div>
+{% endif %}
+{% endblock %}

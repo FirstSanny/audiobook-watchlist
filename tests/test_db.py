@@ -193,3 +193,20 @@ def test_title_order_prefers_release_date_desc(conn) -> None:
     )
     assert [row["asin"] for row in db.list_titles(conn)] == ["B0TEST0003", "B0TEST0002"]
     assert date.fromisoformat(db.list_titles(conn)[0]["release_date"]) > date(2026, 1, 1)
+
+
+def test_user_roles_and_login_upsert(conn) -> None:
+    assert db.count_admins(conn) == 0
+    assert db.upsert_login(conn, "alice", T0) == "admin"
+    assert db.upsert_login(conn, "bob", "2026-12-26T00:00:00Z") == "user"
+    bob = db.get_user(conn, "bob")
+    assert bob is not None and bob["last_login_at"] == "2026-12-26T00:00:00Z"
+    assert db.upsert_login(conn, "alice", "2026-12-27T00:00:00Z") == "admin"
+    assert db.get_user(conn, "alice")["last_login_at"] == "2026-12-27T00:00:00Z"
+    assert db.set_user_role(conn, "bob", "admin") is True
+    assert db.count_admins(conn) == 2
+    assert [row["username"] for row in db.list_users(conn)] == ["alice", "bob"]
+    assert db.set_user_role(conn, "bob", "boss") is False
+    assert db.set_user_role(conn, "ghost", "admin") is False
+    assert db.upsert_login(conn, "carol", T0, admin=True) == "admin"
+    assert db.get_user(conn, "ghost") is None

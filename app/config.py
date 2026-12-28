@@ -75,6 +75,12 @@ class Settings(BaseSettings):
     scan_timezone: str = "UTC"
     failure_alert_after: int = 3
 
+    admin_users: str = ""
+    ntfy_url: str = ""
+    ntfy_topic: str = ""
+    ntfy_token: str = ""
+    ntfy_enabled: bool = False
+
     @field_validator("secret_key")
     @classmethod
     def _secret_key_length(cls, value: str) -> str:
@@ -83,7 +89,7 @@ class Settings(BaseSettings):
             raise ValueError("SECRET_KEY must be at least 16 characters")
         return value
 
-    @field_validator("public_url", "abs_base_url", "oidc_issuer")
+    @field_validator("public_url", "abs_base_url", "oidc_issuer", "ntfy_url")
     @classmethod
     def _strip_trailing_slash(cls, value: str) -> str:
         return value.strip().rstrip("/")

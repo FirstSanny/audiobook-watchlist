@@ -112,6 +112,7 @@ def test_unconfigured_or_failing_smtp_raises(settings) -> None:
 
 def sample_title(**overrides):
     base = {
+        "asin": "B0TEST0001",
         "title": "Primal Hunter 12",
         "subtitle": "Teil 12",
         "authors": ["Zogarth"],
@@ -146,11 +147,17 @@ def test_digest_body_contains_details_and_links() -> None:
     assert "Series: Primal Hunter #12" in body
     assert "Release: 2027-03-01 (preorder) | Language: german" in body
     assert "Audible: https://www.audible.de/pd/B0TEST0001" in body
-    assert "Watchlist: https://watchlist.example.com/?state=new" in body
+    assert "Watchlist: https://watchlist.example.com/titles/B0TEST0001" in body
     assert "Arrived in Audiobookshelf (1)" in body
     assert "Arrived Book" in body
     assert "Release: 2027-03-01 | Language: german" in body
     assert body.endswith("Open the watchlist: https://watchlist.example.com/\n")
+
+
+def test_watchlist_link_falls_back_to_home_without_asin() -> None:
+    body = format_digest_body([sample_title(asin=None)], [], "https://watchlist.example.com")
+    assert "Watchlist: https://watchlist.example.com/\n" in body
+    assert "/titles/" not in body
 
 
 def test_error_mail_format() -> None:

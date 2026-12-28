@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% block title %}Watched · Audiobook Watchlist{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Watched</h1>
+  <p class="lede">Authors and series that are checked on every scan.</p>
+</div>
+
+{% if not watches %}
+<p class="empty">No watches yet. Add an author or series watch below.</p>
+{% endif %}
+
+<div class="watch-list">
+  {% for w in watches %}
+  <article class="watch-card">
+    <div class="watch-head">
+      <h2 class="watch-name">
+        {% if w.name_url %}<a href="{{ w.name_url }}">{{ w.name }}</a>{% else %}{{ w.name }}{% endif %}
+      </h2>
+      <span class="badge {{ 'badge-active' if w.active else 'badge-paused' }}">{{ 'Active' if w.active else 'Paused' }}</span>
+    </div>
+    <dl class="facts compact">
+      <div><dt>Kind</dt><dd>{{ w.kind_label }}</dd></div>
+      <div><dt>ASIN</dt><dd>{{ w.asin or 'name match' }}</dd></div>
+      <div><dt>Region</dt><dd>{{ w.region }}</dd></div>
+      <div><dt>Languages</dt><dd>{{ w.languages_display }}</dd></div>
+      <div><dt>Last scan</dt><dd>{{ w.last_scan_at or 'never' }}</dd></div>
+    </dl>
+    {% if w.last_error %}<p class="error">Last error: {{ w.last_error }}</p>{% endif %}
+    <div class="actions">
+      <form method="post" action="/watches/{{ w.id }}/toggle">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="next" value="{{ next_path }}">
+        <button type="submit" class="button secondary">{{ 'Pause' if w.active else 'Resume' }}</button>
+      </form>
+      <form method="post" action="/watches/{{ w.id }}/delete">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="next" value="{{ next_path }}">
+        <button type="submit" class="button danger">Delete</button>
+      </form>
+    </div>
+  </article>
+  {% endfor %}
+</div>
+
+<details class="add-watch">
+  <summary>Add a watch</summary>
+  <form method="post" action="/watches" class="watch-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="next" value="{{ next_path }}">
+    <label>Type
+      <select name="kind">
+        <option value="author">Author</option>
+        <option value="series">Series</option>
+      </select>
+    </label>
+    <label>Name
+      <input name="name" required maxlength="200">
+    </label>
+    <label>Audible ASIN
+      <input name="asin" maxlength="10" pattern="[A-Za-z0-9]{10}" placeholder="optional for authors">
+    </label>
+    <label>Region
+      <input name="region" value="{{ default_region }}" maxlength="8" size="4">
+    </label>
+    <label>Languages
+      <input name="languages" value="{{ default_languages }}" maxlength="100">
+    </label>
+    <button type="submit" class="button">Add watch</button>
+  </form>
+  <p class="hint">
+    A series watch needs the ASIN of the series. Author watches can use the author ASIN; without
+    it, matching falls back to the author name. New watches start with the current catalogue as
+    baseline, so only later releases and preorders are reported. Deleting a watch also removes
+    its titles.
+  </p>
+</details>
+{% endblock %}

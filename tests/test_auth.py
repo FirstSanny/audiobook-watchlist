@@ -86,9 +86,11 @@ def test_callback_creates_session_and_redirects_home(settings: Settings) -> None
         assert response.headers["location"] == "/"
         assert "redirect_uri" not in captured
         page = client.get("/", follow_redirects=False)
+        watched = client.get("/watched")
     assert page.status_code == 200
     assert "alice" in page.text
-    assert "Add a watch" in page.text
+    assert "Settings" in page.text
+    assert "Add a watch" in watched.text
 
 
 def test_callback_rejects_missing_username_claim(settings: Settings) -> None:

@@ -28,6 +28,7 @@ from .mailer import (
     format_error_body,
     format_error_subject,
 )
+from .notify import send_ntfy
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +66,20 @@ class ScanReport:
 def _short_error(exc: BaseException) -> str:
     text = " ".join(str(exc).split())
     return (text or exc.__class__.__name__)[:500]
+
+
+def load_effective_settings(settings: Settings) -> Settings:
+    """Load stored setting overrides with a short-lived database connection."""
+    conn = None
+    try:
+        conn = db.connect(settings.database_path)
+        return db.effective_settings(conn, settings)
+    except Exception:
+        logger.warning("Could not load stored settings; using environment settings", exc_info=True)
+        return settings
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 def _watch_cutoff(watch: Any) -> date:
@@ -166,6 +181,38 @@ def _note_mail_error(conn: Any, report: ScanReport, exc: MailError) -> None:
     logger.error("Mail delivery failed: %s", exc)
 
 
+def _send_push(
+    conn: Any,
+    settings: Settings,
+    pending_new: list[Any],
+    pending_arrived: list[Any],
+    now_iso: str,
+) -> None:
+    if not (settings.ntfy_enabled and settings.ntfy_url and settings.ntfy_topic):
+        return
+    if not pending_new and not pending_arrived:
+        return
+    lines: list[str] = []
+    if pending_new:
+        count = len(pending_new)
+        lines.append(f"{count} new title{'s' if count != 1 else ''}")
+    if pending_arrived:
+        count = len(pending_arrived)
+        lines.append(f"{count} title{'s' if count != 1 else ''} arrived in Audiobookshelf")
+    titles = [str(row["title"]) for row in [*pending_new, *pending_arrived][:5]]
+    if titles:
+        lines.append("")
+        lines.extend(f"- {title}" for title in titles)
+    try:
+        send_ntfy(settings, "Audiobook watchlist", "\n".join(lines))
+    except Exception as exc:
+        db.meta_set(conn, "last_push_error", _short_error(exc))
+        logger.warning("Push notification failed: %s", exc)
+    else:
+        db.meta_set(conn, "last_push_at", now_iso)
+        db.meta_set(conn, "last_push_error", "")
+
+
 def _clear_mail_error(conn: Any) -> None:
     db.meta_set(conn, "last_mail_error", "")
 
@@ -224,6 +271,7 @@ def _execute_scan(
     report = ScanReport()
     conn = db.connect(settings.database_path)
     try:
+        settings = db.effective_settings(conn, settings)
         abs_index: AbsIndex | None = None
         if abs_client is not None or settings.abs_configured:
             try:
@@ -349,6 +397,7 @@ def _execute_scan(
                     len(pending_new),
                     len(pending_arrived),
                 )
+        _send_push(conn, settings, pending_new, pending_arrived, now_iso)
 
         if error_entries:
             _send_error_mail(conn, settings, report, mailer, error_entries)
@@ -372,6 +421,7 @@ def run_scan(
     now = now or datetime.now(UTC)
     if now.tzinfo is None:
         now = now.replace(tzinfo=UTC)
+    settings = load_effective_settings(settings)
     mailer = mailer or Mailer(settings)
     try:
         return _execute_scan(settings, now, audible_factory, abs_client, mailer)

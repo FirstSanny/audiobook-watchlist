@@ -9,6 +9,7 @@ from app.abs_client import AbsError
 from app.audible import AudibleError
 from app.config import Settings
 from app.mailer import MailError
+from app.notify import NotifyError
 from app.scanner import run_scan
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -203,7 +204,7 @@ def test_first_scan_skips_old_titles_and_digests_preorder(tmp_path, settings: Se
     assert subject == "Audiobook watchlist: 1 new title"
     assert "Poirot: Twelve New Mysteries" in body
     assert "Release: 2027-09-21 (preorder)" in body
-    assert "https://watchlist.example.com/?state=new" in body
+    assert "https://watchlist.example.com/titles/B0HX65SMFS" in body
     assert "Mord im Orient-Express" not in body
     assert fetch_meta(settings)["last_digest_at"] == "2026-12-25T06:30:00Z"
 
@@ -568,3 +569,66 @@ def test_detail_failure_aborts_watch_without_partial_titles(tmp_path, settings: 
     assert watch["consecutive_failures"] == 1
     assert "detail failed for B0TEST0002" in watch["last_error"]
     assert mailer.sent == []
+
+
+def test_push_notification_uses_stored_settings_and_records_success(
+    tmp_path, settings: Settings, monkeypatch
+) -> None:
+    db.init_db(settings.database_path)
+    add_watch(settings, languages="german,english")
+    conn = db.connect(settings.database_path)
+    try:
+        db.meta_set(conn, "setting.ntfy_enabled", "1")
+        db.meta_set(conn, "setting.ntfy_url", "https://ntfy.example")
+        db.meta_set(conn, "setting.ntfy_topic", "watchlist")
+    finally:
+        conn.close()
+    products = auth_page()
+    preorder = products[0]
+    fake = FakeAudible([[preorder]], {preorder["asin"]: preorder})
+    pushed: list[tuple[str, str]] = []
+
+    def fake_send(settings_arg, title: str, message: str) -> None:
+        pushed.append((title, message))
+
+    monkeypatch.setattr("app.scanner.send_ntfy", fake_send)
+    report = run_scan(settings, now=T1, audible_factory=lambda region: fake, mailer=FakeMailer())
+    assert report.titles_new == 1
+    assert report.scan_error is None
+    assert len(pushed) == 1
+    title, message = pushed[0]
+    assert title == "Audiobook watchlist"
+    assert "1 new title" in message
+    assert "Poirot: Twelve New Mysteries" in message
+    meta = fetch_meta(settings)
+    assert meta["last_push_at"] == "2026-12-25T06:30:00Z"
+    assert meta["last_push_error"] == ""
+
+
+def test_push_failure_does_not_break_scan(tmp_path, settings: Settings, monkeypatch) -> None:
+    db.init_db(settings.database_path)
+    add_watch(settings, languages="german,english")
+    products = auth_page()
+    preorder = products[0]
+    fake = FakeAudible([[preorder]], {preorder["asin"]: preorder})
+    ntfy_settings = settings.model_copy(
+        update={
+            "ntfy_enabled": True,
+            "ntfy_url": "https://ntfy.example",
+            "ntfy_topic": "watchlist",
+        }
+    )
+
+    def failing_send(settings_arg, title: str, message: str) -> None:
+        raise NotifyError("ntfy down")
+
+    monkeypatch.setattr("app.scanner.send_ntfy", failing_send)
+    report = run_scan(
+        ntfy_settings, now=T1, audible_factory=lambda region: fake, mailer=FakeMailer()
+    )
+    assert report.scan_error is None
+    assert report.titles_new == 1
+    meta = fetch_meta(ntfy_settings)
+    assert meta["last_push_error"] == "ntfy down"
+    assert meta["last_push_at"] == ""
+    assert fetch_title(ntfy_settings, preorder["asin"])["state"] == "new"

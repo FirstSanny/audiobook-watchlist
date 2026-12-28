@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .audible import ProductInfo
+    from .config import Settings
 
 VALID_STATES = ("new", "reserved", "bought", "present", "ignored")
 
@@ -42,6 +43,10 @@ CREATE TABLE IF NOT EXISTS titles (
     release_date TEXT,
     is_preorder INTEGER NOT NULL DEFAULT 0,
     cover_url TEXT,
+    narrators TEXT NOT NULL DEFAULT '[]',
+    runtime_length_min INTEGER,
+    publisher TEXT,
+    description TEXT,
     audible_url TEXT NOT NULL,
     state TEXT NOT NULL DEFAULT 'new'
         CHECK (state IN ('new', 'reserved', 'bought', 'present', 'ignored')),
@@ -64,6 +69,13 @@ CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS users (
+    username TEXT PRIMARY KEY,
+    role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'user')),
+    created_at TEXT NOT NULL,
+    last_login_at TEXT
+);
 """
 
 META_DEFAULTS: dict[str, str] = {
@@ -74,6 +86,8 @@ META_DEFAULTS: dict[str, str] = {
     "scan_failures": "0",
     "last_digest_at": "",
     "last_mail_error": "",
+    "last_push_at": "",
+    "last_push_error": "",
 }
 
 
@@ -89,12 +103,28 @@ def connect(path: str | Path) -> sqlite3.Connection:
     return conn
 
 
+_TITLE_ADDITIONS: dict[str, str] = {
+    "narrators": "TEXT NOT NULL DEFAULT '[]'",
+    "runtime_length_min": "INTEGER",
+    "publisher": "TEXT",
+    "description": "TEXT",
+}
+
+
+def _ensure_title_columns(conn: sqlite3.Connection) -> None:
+    existing = {str(row["name"]) for row in conn.execute("PRAGMA table_info(titles)")}
+    for column, ddl in _TITLE_ADDITIONS.items():
+        if column not in existing:
+            conn.execute(f"ALTER TABLE titles ADD COLUMN {column} {ddl}")
+
+
 def init_db(path: str | Path) -> None:
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     conn = connect(path)
     try:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA)
+        _ensure_title_columns(conn)
     finally:
         conn.close()
 
@@ -179,9 +209,10 @@ def insert_title(
 ) -> bool:
     cur = conn.execute(
         "INSERT OR IGNORE INTO titles (asin, watch_id, title, subtitle, authors, series_name,"
-        " series_asin, sequence, language, release_date, is_preorder, cover_url, audible_url,"
-        " state, abs_item_id, first_seen_at, updated_at, notified_at)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " series_asin, sequence, language, release_date, is_preorder, cover_url, narrators,"
+        " runtime_length_min, publisher, description, audible_url, state, abs_item_id,"
+        " first_seen_at, updated_at, notified_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             info.asin,
             watch_id,
@@ -195,6 +226,10 @@ def insert_title(
             info.release_date,
             int(info.is_preorder),
             info.cover_url,
+            json.dumps(list(info.narrators)),
+            info.runtime_length_min,
+            info.publisher,
+            info.description,
             info.audible_url,
             state,
             abs_item_id,
@@ -361,3 +396,82 @@ def all_meta(conn: sqlite3.Connection) -> dict[str, Any]:
     for row in conn.execute("SELECT key, value FROM meta").fetchall():
         meta[str(row["key"])] = str(row["value"])
     return meta
+
+
+def upsert_login(conn: sqlite3.Connection, username: str, now: str, *, admin: bool = False) -> str:
+    """Record a login for ``username`` and return the effective role.
+
+    Existing users keep their role. A new user becomes an admin when ``admin`` is set
+    (username is listed in ADMIN_USERS) or when this is the very first user.
+    """
+    count_row = conn.execute("SELECT COUNT(*) AS n FROM users").fetchone()
+    is_first = count_row is None or int(count_row["n"]) == 0
+    role = "admin" if admin or is_first else "user"
+    conn.execute(
+        "INSERT OR IGNORE INTO users (username, role, created_at, last_login_at)"
+        " VALUES (?, ?, ?, ?)",
+        (username, role, now, now),
+    )
+    conn.execute(
+        "UPDATE users SET last_login_at = ? WHERE username = ?",
+        (now, username),
+    )
+    row = conn.execute("SELECT role FROM users WHERE username = ?", (username,)).fetchone()
+    return str(row["role"]) if row is not None else role
+
+
+def get_user(conn: sqlite3.Connection, username: str) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+
+
+def list_users(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return list(conn.execute("SELECT * FROM users ORDER BY lower(username), username").fetchall())
+
+
+def set_user_role(conn: sqlite3.Connection, username: str, role: str) -> bool:
+    if role not in ("admin", "user"):
+        return False
+    cur = conn.execute("UPDATE users SET role = ? WHERE username = ?", (role, username))
+    return cur.rowcount == 1
+
+
+def count_admins(conn: sqlite3.Connection) -> int:
+    row = conn.execute("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'").fetchone()
+    return int(row["n"]) if row is not None else 0
+
+
+def effective_settings(conn: sqlite3.Connection, base: Settings) -> Settings:
+    """Return ``base`` with stored ``setting.<field>`` meta values applied."""
+    try:
+        rows = conn.execute("SELECT key, value FROM meta WHERE key LIKE 'setting.%'").fetchall()
+    except sqlite3.Error:
+        return base
+    fields = type(base).model_fields
+    updates: dict[str, Any] = {}
+    for row in rows:
+        key = str(row["key"])[len("setting.") :]
+        if key not in fields:
+            continue
+        raw = str(row["value"])
+        annotation = fields[key].annotation
+        if annotation is bool:
+            lowered = raw.strip().lower()
+            if lowered in {"1", "true", "yes", "on"}:
+                updates[key] = True
+            elif lowered in {"0", "false", "no", "off"}:
+                updates[key] = False
+        elif annotation is int:
+            try:
+                updates[key] = int(raw.strip())
+            except ValueError:
+                continue
+        elif annotation is float:
+            try:
+                updates[key] = float(raw.strip())
+            except ValueError:
+                continue
+        else:
+            updates[key] = raw
+    if not updates:
+        return base
+    return base.model_copy(update=updates)

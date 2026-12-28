@@ -56,7 +56,10 @@ def _title_lines(title: dict[str, Any], public_url: str) -> list[str]:
         lines.append("  " + " | ".join(details))
     if title.get("audible_url"):
         lines.append(f"  Audible: {title['audible_url']}")
-    lines.append(f"  Watchlist: {public_url}/?state={title.get('state', 'new')}")
+    if title.get("asin"):
+        lines.append(f"  Watchlist: {public_url}/titles/{title['asin']}")
+    else:
+        lines.append(f"  Watchlist: {public_url}/")
     return lines
 
 

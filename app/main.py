@@ -1,32 +1,34 @@
 from __future__ import annotations
 
 import asyncio
+import calendar
 import json
 import logging
 import re
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, quote
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from pydantic import ValidationError
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import db
 from .auth import create_oauth, csrf_matches, new_csrf_token
 from .config import Settings, parse_language_list
-from .scanner import run_scan
+from .notify import NotifyError, send_ntfy
+from .scanner import load_effective_settings, run_scan
 
 logger = logging.getLogger(__name__)
 
 PUBLIC_PATHS = frozenset({"/healthz", "/auth/login", "/auth/callback"})
-STATUS_TABS = ("new", "reserved", "bought", "present", "ignored")
 STATE_LABELS = {
     "new": "New",
     "reserved": "Reserved",
@@ -34,10 +36,23 @@ STATE_LABELS = {
     "present": "Present",
     "ignored": "Ignored",
 }
+LIST_SHELVES = (
+    ("reserved", "Reserved"),
+    ("bought", "Bought"),
+    ("present", "Available in Audiobookshelf"),
+    ("ignored", "Ignored"),
+)
+SEARCH_SORTS = (
+    ("newest", "Newest"),
+    ("oldest", "Oldest"),
+    ("title", "Title (A-Z)"),
+    ("author", "Author (A-Z)"),
+)
 _ASIN_RE = re.compile(r"^[A-Z0-9]{10}$")
 _REGION_RE = re.compile(r"^[a-z0-9-]{2,8}$")
 _LANGUAGE_TOKEN_RE = re.compile(r"^[a-z0-9][a-z0-9 -]*$")
 _WATCH_KINDS = frozenset({"author", "series"})
+_NUMBER_RE = re.compile(r"^\d+(?:\.\d+)?$")
 
 
 class LoginRequiredMiddleware(BaseHTTPMiddleware):
@@ -64,8 +79,9 @@ def next_scan_datetime(now: datetime, scan_time: str, timezone_name: str) -> dat
     return target
 
 
-async def _scheduler_loop(settings: Settings, stop_event: asyncio.Event) -> None:
+async def _scheduler_loop(base_settings: Settings, stop_event: asyncio.Event) -> None:
     while not stop_event.is_set():
+        settings = await asyncio.to_thread(load_effective_settings, base_settings)
         now = datetime.now(UTC)
         target = next_scan_datetime(now, settings.scan_time, settings.scan_timezone)
         delay = max(0.0, (target - now).total_seconds())
@@ -116,10 +132,115 @@ async def _read_form_and_csrf(request: Request) -> dict[str, str]:
     return form
 
 
-def _redirect_back(form: dict[str, str]) -> RedirectResponse:
-    state = form.get("state") or ""
-    target = f"/?state={state}" if state in STATUS_TABS else "/"
-    return RedirectResponse(target, status_code=303)
+def _next_target(form: dict[str, str], default: str = "/") -> str:
+    target = (form.get("next") or "").strip()
+    if (
+        target.startswith("/")
+        and not target.startswith("//")
+        and not any(char in target for char in ("\\", "\r", "\n"))
+    ):
+        return target
+    return default
+
+
+def _redirect_back(form: dict[str, str], default: str = "/") -> RedirectResponse:
+    return RedirectResponse(_next_target(form, default), status_code=303)
+
+
+def current_user_role(request: Request, conn: Any) -> str:
+    username = str(request.session.get("user") or "")
+    if not username:
+        return "user"
+    row = db.get_user(conn, username)
+    if row is None:
+        return "user"
+    return str(row["role"])
+
+
+def _require_admin(request: Request, conn: Any) -> None:
+    if current_user_role(request, conn) != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required.")
+
+
+def _format_date(value: str | None) -> str:
+    if not value:
+        return ""
+    try:
+        parsed = date.fromisoformat(value[:10])
+    except ValueError:
+        return value
+    return f"{parsed.day} {calendar.month_abbr[parsed.month]} {parsed.year}"
+
+
+def _format_runtime(minutes: Any) -> str:
+    if not isinstance(minutes, int) or isinstance(minutes, bool) or minutes <= 0:
+        return ""
+    hours, mins = divmod(minutes, 60)
+    parts: list[str] = []
+    if hours:
+        parts.append("1 hr" if hours == 1 else f"{hours} hrs")
+    if mins:
+        parts.append("1 min" if mins == 1 else f"{mins} mins")
+    return " ".join(parts)
+
+
+def _json_list(value: Any) -> list[str]:
+    if not value:
+        return []
+    try:
+        parsed = json.loads(value)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [str(item) for item in parsed if isinstance(item, str) and item.strip()]
+
+
+def _sequence_sort_key(sequence: Any) -> tuple[int, float, str]:
+    text = str(sequence or "").strip()
+    if not text:
+        return (2, 0.0, "")
+    if _NUMBER_RE.fullmatch(text):
+        return (0, float(text), text)
+    return (1, 0.0, text.casefold())
+
+
+def _validation_message(exc: ValidationError) -> str:
+    parts: list[str] = []
+    for error in exc.errors():
+        location = ".".join(str(part) for part in error.get("loc", ()))
+        message = str(error.get("msg") or "invalid value")
+        parts.append(f"{location}: {message}" if location else message)
+    return "; ".join(parts) or "Invalid settings."
+
+
+def _serialize_setting(value: Any) -> str:
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    return str(value)
+
+
+def _meta_view(meta: dict[str, Any]) -> dict[str, str]:
+    keys = (
+        "last_scan_at",
+        "last_scan_error",
+        "last_mail_error",
+        "last_digest_at",
+        "last_push_at",
+        "last_push_error",
+    )
+    return {key: str(meta.get(key) or "") for key in keys}
+
+
+def _base_context(request: Request, conn: Any, current_user: str) -> dict[str, Any]:
+    return {
+        "request": request,
+        "user": current_user,
+        "csrf": _csrf_for(request),
+        "is_admin": current_user_role(request, conn) == "admin",
+        "flash": request.session.pop("flash", None),
+        "meta": _meta_view(db.all_meta(conn)),
+    }
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -214,8 +335,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not username:
             logger.warning("OIDC callback: username claim %s is missing", claim)
             return PlainTextResponse("Login failed: username claim missing.", status_code=403)
+        admin_unames = {
+            part.strip().casefold() for part in settings.admin_users.split(",") if part.strip()
+        }
+        conn = db.connect(settings.database_path)
+        try:
+            role = db.upsert_login(
+                conn,
+                username,
+                db.utc_now_iso(),
+                admin=username.casefold() in admin_unames,
+            )
+        finally:
+            conn.close()
         request.session.clear()
         request.session["user"] = username
+        request.session["role"] = role
         request.session["csrf"] = new_csrf_token()
         return RedirectResponse("/", status_code=303)
 
@@ -226,42 +361,424 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return RedirectResponse("/", status_code=303)
 
     @app.get("/", response_class=HTMLResponse)
-    def index(request: Request, state: str | None = None) -> HTMLResponse:
-        selected = state if state in STATUS_TABS else None
-        csrf = _csrf_for(request)
+    def index(request: Request) -> HTMLResponse:
         current_user = str(request.session.get("user") or "")
         conn = db.connect(settings.database_path)
         try:
-            rows = db.list_titles(conn, selected)
-            counts = db.title_counts(conn)
-            watches = db.list_watches(conn)
-            meta = db.all_meta(conn)
+            active = db.effective_settings(conn, settings)
+            rows = db.list_titles(conn, "new")
+            context = _base_context(request, conn, current_user)
+            context["titles"] = [
+                _title_view(row, current_user, active.abs_base_url) for row in rows
+            ]
         finally:
             conn.close()
-        tabs: list[dict[str, Any]] = [{"key": None, "label": "All", "count": sum(counts.values())}]
-        tabs.extend(
-            {"key": key, "label": STATE_LABELS[key], "count": counts.get(key, 0)}
-            for key in STATUS_TABS
-        )
-        context = {
-            "request": request,
-            "user": current_user,
-            "csrf": csrf,
-            "tabs": tabs,
-            "selected_state": selected,
-            "titles": [_title_view(row, current_user, settings) for row in rows],
-            "watches": [_watch_view(watch) for watch in watches],
-            "flash": request.session.pop("flash", None),
-            "meta": {
-                "last_scan_at": meta.get("last_scan_at") or "",
-                "last_scan_error": meta.get("last_scan_error") or "",
-                "last_mail_error": meta.get("last_mail_error") or "",
-                "last_digest_at": meta.get("last_digest_at") or "",
-            },
-            "default_region": settings.audible_region,
-            "default_languages": ",".join(sorted(parse_language_list(settings.audible_languages))),
-        }
         return templates.TemplateResponse(request=request, name="index.html", context=context)
+
+    @app.get("/titles/{asin}", response_class=HTMLResponse)
+    def title_detail(request: Request, asin: str) -> HTMLResponse:
+        current_user = str(request.session.get("user") or "")
+        conn = db.connect(settings.database_path)
+        try:
+            row = db.get_title(conn, asin.strip().upper())
+            if row is None:
+                raise HTTPException(status_code=404, detail="Title not found")
+            active = db.effective_settings(conn, settings)
+            context = _base_context(request, conn, current_user)
+            context.update(
+                {
+                    "title": _title_view(row, current_user, active.abs_base_url),
+                    "next_path": request.url.path,
+                }
+            )
+        finally:
+            conn.close()
+        return templates.TemplateResponse(request=request, name="detail.html", context=context)
+
+    @app.get("/watched", response_class=HTMLResponse)
+    def watched_page(request: Request) -> HTMLResponse:
+        current_user = str(request.session.get("user") or "")
+        conn = db.connect(settings.database_path)
+        try:
+            active = db.effective_settings(conn, settings)
+            watches = db.list_watches(conn)
+            context = _base_context(request, conn, current_user)
+            context.update(
+                {
+                    "watches": [_watch_view(watch) for watch in watches],
+                    "next_path": request.url.path,
+                    "default_region": active.audible_region,
+                    "default_languages": ",".join(
+                        sorted(parse_language_list(active.audible_languages))
+                    ),
+                }
+            )
+        finally:
+            conn.close()
+        return templates.TemplateResponse(request=request, name="watched.html", context=context)
+
+    @app.get("/authors/{name}", response_class=HTMLResponse)
+    def author_page(request: Request, name: str) -> HTMLResponse:
+        current_user = str(request.session.get("user") or "")
+        wanted = name.casefold()
+        conn = db.connect(settings.database_path)
+        try:
+            active = db.effective_settings(conn, settings)
+            rows = db.list_titles(conn)
+            matches = [
+                row
+                for row in rows
+                if any(author.casefold() == wanted for author in _json_list(row["authors"]))
+            ]
+            watches = db.list_watches(conn)
+            watch = next(
+                (
+                    w
+                    for w in watches
+                    if w["kind"] == "author" and str(w["name"]).casefold() == wanted
+                ),
+                None,
+            )
+            context = _base_context(request, conn, current_user)
+            context.update(
+                {
+                    "author_name": name,
+                    "titles": [
+                        _title_view(row, current_user, active.abs_base_url) for row in matches
+                    ],
+                    "watch": _watch_view(watch) if watch is not None else None,
+                    "next_path": request.url.path,
+                    "default_region": active.audible_region,
+                    "default_languages": ",".join(
+                        sorted(parse_language_list(active.audible_languages))
+                    ),
+                }
+            )
+        finally:
+            conn.close()
+        return templates.TemplateResponse(request=request, name="author.html", context=context)
+
+    @app.get("/series/{asin}", response_class=HTMLResponse)
+    def series_page(request: Request, asin: str) -> HTMLResponse:
+        current_user = str(request.session.get("user") or "")
+        series_key = asin.strip().upper()
+        conn = db.connect(settings.database_path)
+        try:
+            active = db.effective_settings(conn, settings)
+            rows = [
+                row
+                for row in db.list_titles(conn)
+                if str(row["series_asin"] or "").strip().upper() == series_key
+            ]
+            rows.sort(
+                key=lambda row: (
+                    _sequence_sort_key(row["sequence"]),
+                    str(row["title"] or "").casefold(),
+                )
+            )
+            watches = db.list_watches(conn)
+            watch = next(
+                (
+                    w
+                    for w in watches
+                    if w["kind"] == "series" and str(w["asin"] or "").strip().upper() == series_key
+                ),
+                None,
+            )
+            series_name = (
+                str(watch["name"])
+                if watch is not None
+                else next(
+                    (str(row["series_name"]) for row in rows if row["series_name"]),
+                    series_key,
+                )
+            )
+            context = _base_context(request, conn, current_user)
+            context.update(
+                {
+                    "series_name": series_name,
+                    "series_asin": series_key,
+                    "titles": [_title_view(row, current_user, active.abs_base_url) for row in rows],
+                    "watch": _watch_view(watch) if watch is not None else None,
+                    "next_path": request.url.path,
+                    "default_region": active.audible_region,
+                    "default_languages": ",".join(
+                        sorted(parse_language_list(active.audible_languages))
+                    ),
+                }
+            )
+        finally:
+            conn.close()
+        return templates.TemplateResponse(request=request, name="series.html", context=context)
+
+    @app.get("/lists", response_class=HTMLResponse)
+    def lists_page(request: Request) -> HTMLResponse:
+        current_user = str(request.session.get("user") or "")
+        conn = db.connect(settings.database_path)
+        try:
+            active = db.effective_settings(conn, settings)
+            shelves: list[dict[str, Any]] = []
+            for key, label in LIST_SHELVES:
+                rows = db.list_titles(conn, key)
+                shelves.append(
+                    {
+                        "key": key,
+                        "label": label,
+                        "count": len(rows),
+                        "titles": [
+                            _title_view(row, current_user, active.abs_base_url) for row in rows
+                        ],
+                    }
+                )
+            context = _base_context(request, conn, current_user)
+            context["shelves"] = shelves
+        finally:
+            conn.close()
+        return templates.TemplateResponse(request=request, name="lists.html", context=context)
+
+    @app.get("/search", response_class=HTMLResponse)
+    def search_page(
+        request: Request, q: str | None = None, sort: str | None = None
+    ) -> HTMLResponse:
+        current_user = str(request.session.get("user") or "")
+        query = (q or "").strip()
+        selected_sort = sort if sort in {key for key, _ in SEARCH_SORTS} else "newest"
+        conn = db.connect(settings.database_path)
+        try:
+            active = db.effective_settings(conn, settings)
+            views = [
+                _title_view(row, current_user, active.abs_base_url) for row in db.list_titles(conn)
+            ]
+            if query:
+                needle = query.casefold()
+                views = [view for view in views if _title_matches(view, needle)]
+                _sort_title_views(views, selected_sort)
+            else:
+                views = []
+            context = _base_context(request, conn, current_user)
+            if not query:
+                message = "Search titles by name, author, series, ASIN or publisher."
+            elif not views:
+                message = "No titles matched your search."
+            else:
+                message = ""
+            context.update(
+                {
+                    "q": query,
+                    "sort": selected_sort,
+                    "sorts": [{"value": key, "label": label} for key, label in SEARCH_SORTS],
+                    "titles": views,
+                    "message": message,
+                }
+            )
+        finally:
+            conn.close()
+        return templates.TemplateResponse(request=request, name="search.html", context=context)
+
+    @app.get("/settings", response_class=HTMLResponse)
+    def settings_page(request: Request) -> HTMLResponse:
+        current_user = str(request.session.get("user") or "")
+        conn = db.connect(settings.database_path)
+        try:
+            _require_admin(request, conn)
+            effective = db.effective_settings(conn, settings)
+            users = [
+                {
+                    "username": row["username"],
+                    "role": row["role"],
+                    "created_at": row["created_at"],
+                    "last_login_at": row["last_login_at"],
+                }
+                for row in db.list_users(conn)
+            ]
+            context = _base_context(request, conn, current_user)
+            context.update(
+                {
+                    "s": effective,
+                    "users": users,
+                    "abs_key_set": bool(effective.abs_api_key),
+                    "smtp_password_set": bool(effective.smtp_password),
+                    "ntfy_token_set": bool(effective.ntfy_token),
+                }
+            )
+        finally:
+            conn.close()
+        return templates.TemplateResponse(request=request, name="settings.html", context=context)
+
+    @app.post("/settings/users/{username}/role")
+    async def settings_user_role(request: Request, username: str) -> RedirectResponse:
+        form = await _read_form_and_csrf(request)
+        target = _next_target(form, "/settings")
+        role = (form.get("role") or "").strip().lower()
+        conn = db.connect(settings.database_path)
+        try:
+            _require_admin(request, conn)
+            user = db.get_user(conn, username)
+            if user is None:
+                _flash(request, "User not found.", "warning")
+            elif role not in ("admin", "user"):
+                _flash(request, "Choose admin or user.", "warning")
+            elif role == "user" and user["role"] == "admin" and db.count_admins(conn) <= 1:
+                _flash(request, "At least one admin is required.", "warning")
+            else:
+                db.set_user_role(conn, username, role)
+                _flash(request, "Role updated.")
+        finally:
+            conn.close()
+        return RedirectResponse(target, status_code=303)
+
+    @app.post("/settings/abs")
+    async def settings_abs(request: Request) -> RedirectResponse:
+        form = await _read_form_and_csrf(request)
+        target = _next_target(form, "/settings")
+        conn = db.connect(settings.database_path)
+        try:
+            _require_admin(request, conn)
+            effective = db.effective_settings(conn, settings)
+            updates: dict[str, Any] = {
+                "abs_base_url": (form.get("abs_base_url") or "").strip(),
+                "abs_library": (form.get("abs_library") or "").strip(),
+            }
+            store_keys = ["abs_base_url", "abs_library"]
+            secret_input = form.get("abs_api_key") or ""
+            if form.get("clear_abs_api_key"):
+                updates["abs_api_key"] = ""
+                store_keys.append("abs_api_key")
+            elif secret_input:
+                updates["abs_api_key"] = secret_input
+                store_keys.append("abs_api_key")
+            try:
+                candidate = _candidate_settings(effective, updates)
+            except ValidationError as exc:
+                _flash(request, _validation_message(exc), "error")
+            else:
+                _store_settings(conn, candidate, store_keys)
+                _flash(request, "Settings saved.")
+        finally:
+            conn.close()
+        return RedirectResponse(target, status_code=303)
+
+    @app.post("/settings/mail")
+    async def settings_mail(request: Request) -> RedirectResponse:
+        form = await _read_form_and_csrf(request)
+        target = _next_target(form, "/settings")
+        conn = db.connect(settings.database_path)
+        try:
+            _require_admin(request, conn)
+            effective = db.effective_settings(conn, settings)
+            updates: dict[str, Any] = {
+                "smtp_host": (form.get("smtp_host") or "").strip(),
+                "smtp_port": (form.get("smtp_port") or "").strip(),
+                "smtp_user": (form.get("smtp_user") or "").strip(),
+                "smtp_from": (form.get("smtp_from") or "").strip(),
+                "mail_to": (form.get("mail_to") or "").strip(),
+            }
+            store_keys = ["smtp_host", "smtp_port", "smtp_user", "smtp_from", "mail_to"]
+            secret_input = form.get("smtp_password") or ""
+            if form.get("clear_smtp_password"):
+                updates["smtp_password"] = ""
+                store_keys.append("smtp_password")
+            elif secret_input:
+                updates["smtp_password"] = secret_input
+                store_keys.append("smtp_password")
+            try:
+                candidate = _candidate_settings(effective, updates)
+            except ValidationError as exc:
+                _flash(request, _validation_message(exc), "error")
+            else:
+                _store_settings(conn, candidate, store_keys)
+                _flash(request, "Settings saved.")
+        finally:
+            conn.close()
+        return RedirectResponse(target, status_code=303)
+
+    @app.post("/settings/push")
+    async def settings_push(request: Request) -> RedirectResponse:
+        form = await _read_form_and_csrf(request)
+        target = _next_target(form, "/settings")
+        conn = db.connect(settings.database_path)
+        try:
+            _require_admin(request, conn)
+            effective = db.effective_settings(conn, settings)
+            enabled_raw = (form.get("ntfy_enabled") or "").strip().lower()
+            updates: dict[str, Any] = {
+                "ntfy_enabled": enabled_raw in {"1", "true", "yes", "on"},
+                "ntfy_url": (form.get("ntfy_url") or "").strip(),
+                "ntfy_topic": (form.get("ntfy_topic") or "").strip(),
+            }
+            store_keys = ["ntfy_enabled", "ntfy_url", "ntfy_topic"]
+            secret_input = form.get("ntfy_token") or ""
+            if form.get("clear_ntfy_token"):
+                updates["ntfy_token"] = ""
+                store_keys.append("ntfy_token")
+            elif secret_input:
+                updates["ntfy_token"] = secret_input
+                store_keys.append("ntfy_token")
+            try:
+                candidate = _candidate_settings(effective, updates)
+            except ValidationError as exc:
+                _flash(request, _validation_message(exc), "error")
+            else:
+                _store_settings(conn, candidate, store_keys)
+                _flash(request, "Settings saved.")
+        finally:
+            conn.close()
+        return RedirectResponse(target, status_code=303)
+
+    @app.post("/settings/push/test")
+    async def settings_push_test(request: Request) -> RedirectResponse:
+        form = await _read_form_and_csrf(request)
+        target = _next_target(form, "/settings")
+        conn = db.connect(settings.database_path)
+        try:
+            _require_admin(request, conn)
+            effective = db.effective_settings(conn, settings)
+        finally:
+            conn.close()
+        try:
+            send_ntfy(
+                effective,
+                "Audiobook watchlist test",
+                "This is a test notification from your audiobook watchlist.",
+            )
+        except NotifyError as exc:
+            _flash(request, f"Push test failed: {exc}", "error")
+        else:
+            _flash(request, "Test push sent.")
+        return RedirectResponse(target, status_code=303)
+
+    @app.post("/settings/audible")
+    async def settings_audible(request: Request) -> RedirectResponse:
+        form = await _read_form_and_csrf(request)
+        target = _next_target(form, "/settings")
+        conn = db.connect(settings.database_path)
+        try:
+            _require_admin(request, conn)
+            effective = db.effective_settings(conn, settings)
+            updates: dict[str, Any] = {
+                "audible_region": (form.get("audible_region") or "").strip(),
+                "audible_languages": (form.get("audible_languages") or "").strip(),
+                "audible_max_pages": (form.get("audible_max_pages") or "").strip(),
+                "scan_time": (form.get("scan_time") or "").strip(),
+                "scan_timezone": (form.get("scan_timezone") or "").strip(),
+            }
+            try:
+                candidate = _candidate_settings(effective, updates)
+            except ValidationError as exc:
+                _flash(request, _validation_message(exc), "error")
+            else:
+                store_keys = [
+                    "audible_region",
+                    "audible_languages",
+                    "audible_max_pages",
+                    "scan_time",
+                    "scan_timezone",
+                ]
+                _store_settings(conn, candidate, store_keys)
+                _flash(request, "Settings saved.")
+        finally:
+            conn.close()
+        return RedirectResponse(target, status_code=303)
 
     @app.post("/titles/{asin}/reserve")
     async def reserve_title(request: Request, asin: str) -> RedirectResponse:
@@ -338,15 +855,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/watches")
     async def create_watch_route(request: Request) -> RedirectResponse:
         form = await _read_form_and_csrf(request)
+        target = _next_target(form, "/watched")
         kind = (form.get("kind") or "").strip().lower()
         name = (form.get("name") or "").strip()
         asin = (form.get("asin") or "").strip().upper()
-        region = (form.get("region") or settings.audible_region).strip().lower()
-        languages_raw = (form.get("languages") or settings.audible_languages).strip()
+        conn = db.connect(settings.database_path)
+        try:
+            active = db.effective_settings(conn, settings)
+        finally:
+            conn.close()
+        region = (form.get("region") or active.audible_region).strip().lower()
+        languages_raw = (form.get("languages") or active.audible_languages).strip()
 
         def warn(message: str) -> RedirectResponse:
             _flash(request, message, "warning")
-            return RedirectResponse("/", status_code=303)
+            return RedirectResponse(target, status_code=303)
 
         if kind not in _WATCH_KINDS:
             return warn("Choose author or series.")
@@ -383,11 +906,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             conn.close()
         _flash(request, "Watch added.")
-        return RedirectResponse("/", status_code=303)
+        return RedirectResponse(target, status_code=303)
 
     @app.post("/watches/{watch_id}/toggle")
     async def toggle_watch(request: Request, watch_id: int) -> RedirectResponse:
-        await _read_form_and_csrf(request)
+        form = await _read_form_and_csrf(request)
         conn = db.connect(settings.database_path)
         try:
             watch = db.get_watch(conn, watch_id)
@@ -399,11 +922,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 _flash(request, "Watch resumed." if new_active else "Watch paused.")
         finally:
             conn.close()
-        return RedirectResponse("/", status_code=303)
+        return _redirect_back(form, "/watched")
 
     @app.post("/watches/{watch_id}/delete")
     async def delete_watch(request: Request, watch_id: int) -> RedirectResponse:
-        await _read_form_and_csrf(request)
+        form = await _read_form_and_csrf(request)
         conn = db.connect(settings.database_path)
         try:
             deleted = db.delete_watch(conn, watch_id)
@@ -413,31 +936,85 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             _flash(request, "Watch deleted, including its titles.")
         else:
             _flash(request, "Watch not found.", "warning")
-        return RedirectResponse("/", status_code=303)
+        return _redirect_back(form, "/watched")
 
     return app
 
 
-def _title_view(row: Any, current_user: str, settings: Settings) -> dict[str, Any]:
-    try:
-        authors = json.loads(row["authors"] or "[]")
-    except (TypeError, ValueError):
-        authors = []
+def _candidate_settings(effective: Settings, updates: dict[str, Any]) -> Settings:
+    data = effective.model_dump()
+    data.update(updates)
+    return Settings(**data)
+
+
+def _store_settings(conn: Any, candidate: Settings, keys: list[str]) -> None:
+    for key in keys:
+        db.meta_set(conn, f"setting.{key}", _serialize_setting(getattr(candidate, key)))
+
+
+def _title_matches(view: dict[str, Any], needle: str) -> bool:
+    fields = (
+        view["title"],
+        view["subtitle"],
+        view["series_name"],
+        view["asin"],
+        view["publisher"],
+    )
+    if any(needle in str(value or "").casefold() for value in fields):
+        return True
+    return any(needle in author.casefold() for author in view["authors"])
+
+
+def _sort_title_views(views: list[dict[str, Any]], sort: str) -> None:
+    if sort == "oldest":
+        views.sort(key=lambda v: (v["release_date"] or "9999-99-99", v["title"].casefold()))
+    elif sort == "title":
+        views.sort(key=lambda v: v["title"].casefold())
+    elif sort == "author":
+        views.sort(
+            key=lambda v: (
+                v["authors"][0].casefold() if v["authors"] else "",
+                v["title"].casefold(),
+            )
+        )
+    else:
+        views.sort(key=lambda v: (v["release_date"] or "", v["title"].casefold()), reverse=True)
+
+
+def _title_view(row: Any, current_user: str, abs_base_url: str) -> dict[str, Any]:
+    authors = _json_list(row["authors"])
+    narrators = _json_list(row["narrators"])
     state = str(row["state"])
     abs_url = None
-    if row["abs_item_id"] and settings.abs_base_url:
-        abs_url = f"{settings.abs_base_url}/item/{row['abs_item_id']}"
+    if row["abs_item_id"] and abs_base_url:
+        abs_url = f"{abs_base_url}/item/{row['abs_item_id']}"
+    release_date = row["release_date"]
+    is_preorder = bool(row["is_preorder"])
+    release_text = ""
+    if release_date:
+        prefix = "Preorder · " if is_preorder else "Releases "
+        release_text = prefix + _format_date(str(release_date))
+    title_text = str(row["title"] or "")
     return {
         "asin": row["asin"],
         "title": row["title"],
         "subtitle": row["subtitle"],
-        "authors": authors if isinstance(authors, list) else [],
+        "authors": authors,
+        "narrators": narrators,
         "series_name": row["series_name"],
+        "series_asin": row["series_asin"],
         "sequence": row["sequence"],
         "language": row["language"],
-        "release_date": row["release_date"],
-        "is_preorder": bool(row["is_preorder"]),
+        "release_date": release_date,
+        "release_date_display": _format_date(str(release_date) if release_date else ""),
+        "release_text": release_text,
+        "is_preorder": is_preorder,
         "cover_url": row["cover_url"],
+        "cover_letter": title_text.strip()[:1].upper() or "?",
+        "runtime_length_min": row["runtime_length_min"],
+        "runtime_text": _format_runtime(row["runtime_length_min"]),
+        "publisher": row["publisher"],
+        "description": row["description"],
         "audible_url": row["audible_url"],
         "state": state,
         "state_label": STATE_LABELS.get(state, state),
@@ -454,11 +1031,20 @@ def _title_view(row: Any, current_user: str, settings: Settings) -> dict[str, An
 
 def _watch_view(row: Any) -> dict[str, Any]:
     languages = sorted(parse_language_list(str(row["languages"])))
+    kind = str(row["kind"])
+    name = str(row["name"])
+    if kind == "author":
+        name_url = "/authors/" + quote(name, safe="")
+    elif row["asin"]:
+        name_url = "/series/" + quote(str(row["asin"]), safe="")
+    else:
+        name_url = ""
     return {
         "id": row["id"],
-        "kind": row["kind"],
-        "kind_label": "Author" if row["kind"] == "author" else "Series",
-        "name": row["name"],
+        "kind": kind,
+        "kind_label": "Author" if kind == "author" else "Series",
+        "name": name,
+        "name_url": name_url,
         "asin": row["asin"],
         "region": row["region"],
         "languages_display": ", ".join(languages),
