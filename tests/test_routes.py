@@ -1388,3 +1388,28 @@ def test_search_suggest_returns_all_entity_kinds(settings: Settings) -> None:
             item["asin"] == "B0SER00001" and item["url"].startswith("/series/B0SER00001")
             for item in data["series"]
         )
+
+
+def test_discover_result_layout_has_entity_cards_and_nav(settings: Settings) -> None:
+    product = catalog_product(
+        "B0CAT00001",
+        "Primal Hunter 13",
+        authors=("Zogarth",),
+        narrators=("Felix Adler",),
+        series_asin="B0F7587KQG",
+        series_name="Primal Hunter",
+        sequence="13",
+    )
+    fake = FakeCatalog(keyword_results={"primal": [product]})
+    with client_for(
+        settings, user="alice", csrf="tok", audible_factory=lambda _settings: fake
+    ) as client:
+        page = client.get("/discover", params={"q": "primal"})
+        assert page.status_code == 200
+        assert 'class="result-nav"' in page.text
+        assert 'href="#discover-titles"' in page.text
+        assert page.text.count('class="entity-card"') == 3
+        assert 'class="discover-side"' in page.text
+        empty = client.get("/discover")
+        assert 'class="empty-state"' in empty.text
+        assert 'class="example-chip"' in empty.text

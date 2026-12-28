@@ -14,72 +14,33 @@
 </form>
 
 {% if not q %}
-<p class="empty">Enter a title, author, narrator or series name to search the Audible catalogue. Try “Primal Hunter”, “Agatha Christie” or “David Nathan”.</p>
+<div class="empty-state">
+  <h2>What do you want to listen to next?</h2>
+  <p>Enter a title, author, narrator or series name to search the Audible catalogue.</p>
+  <p class="example-label">Try one of these:</p>
+  <p class="example-chips">
+    <a class="example-chip" href="/discover?q=Primal%20Hunter">Primal Hunter</a>
+    <a class="example-chip" href="/discover?q=Agatha%20Christie">Agatha Christie</a>
+    <a class="example-chip" href="/discover?q=David%20Nathan">David Nathan</a>
+    <a class="example-chip" href="/discover?q=Dungeon%20Crawler%20Carl">Dungeon Crawler Carl</a>
+  </p>
+</div>
 {% elif catalog_unavailable %}
-<p class="empty">The Audible catalogue is unavailable right now. Try again later.</p>
+<div class="empty-state">
+  <h2>The catalogue is taking a break</h2>
+  <p>The Audible catalogue is unavailable right now. Try again later.</p>
+</div>
 {% else %}
-  {% if authors %}
-  <section class="discover-section" aria-labelledby="discover-authors">
-    <h2 id="discover-authors">Authors</h2>
-    <ul class="chip-list">
-      {% for a in authors %}
-      <li class="chip">
-        <a href="/authors/{{ a.name|urlencode }}">{{ a.name }}</a>
-        {% set follow_kind = 'author' %}
-        {% set follow_name = a.name %}
-        {% set follow_asin = '' %}
-        {% set follow_watch = a.watch %}
-        {% set follow_next = next_path %}
-        {% set follow_compact = true %}
-        {% include "_follow.html" %}
-      </li>
-      {% endfor %}
-    </ul>
-  </section>
-  {% endif %}
+<nav class="result-nav" aria-label="Result sections">
+  <a class="result-chip" href="#discover-titles">Titles <span class="count">{{ titles|length }}</span></a>
+  {% if authors %}<a class="result-chip" href="#discover-authors">Authors <span class="count">{{ authors|length }}</span></a>{% endif %}
+  {% if narrators %}<a class="result-chip" href="#discover-narrators">Narrators <span class="count">{{ narrators|length }}</span></a>{% endif %}
+  {% if series %}<a class="result-chip" href="#discover-series">Series <span class="count">{{ series|length }}</span></a>{% endif %}
+</nav>
 
-  {% if narrators %}
-  <section class="discover-section" aria-labelledby="discover-narrators">
-    <h2 id="discover-narrators">Narrators</h2>
-    <ul class="chip-list">
-      {% for n in narrators %}
-      <li class="chip">
-        <a href="/narrators/{{ n.name|urlencode }}">{{ n.name }}</a>
-        {% set follow_kind = 'narrator' %}
-        {% set follow_name = n.name %}
-        {% set follow_asin = '' %}
-        {% set follow_watch = n.watch %}
-        {% set follow_next = next_path %}
-        {% set follow_compact = true %}
-        {% include "_follow.html" %}
-      </li>
-      {% endfor %}
-    </ul>
-  </section>
-  {% endif %}
-
-  {% if series %}
-  <section class="discover-section" aria-labelledby="discover-series">
-    <h2 id="discover-series">Series</h2>
-    <ul class="chip-list">
-      {% for s in series %}
-      <li class="chip">
-        <a href="/series/{{ s.asin }}?name={{ s.name|urlencode }}">{{ s.name }}</a>
-        {% set follow_kind = 'series' %}
-        {% set follow_name = s.name %}
-        {% set follow_asin = s.asin %}
-        {% set follow_watch = s.watch %}
-        {% set follow_next = next_path %}
-        {% set follow_compact = true %}
-        {% include "_follow.html" %}
-      </li>
-      {% endfor %}
-    </ul>
-  </section>
-  {% endif %}
-
-  <section class="shelf" aria-labelledby="discover-titles">
-    <h2 id="discover-titles">Titles <span class="count">{{ titles|length }}</span></h2>
+<div class="discover-layout">
+  <section class="discover-main" id="discover-titles" aria-labelledby="discover-titles-heading">
+    <h2 id="discover-titles-heading" class="discover-heading">Titles <span class="count">{{ titles|length }}</span></h2>
     {% if titles %}
     <div class="grid">
       {% for t in titles %}
@@ -90,5 +51,82 @@
     <p class="empty">{{ message or 'No catalogue titles matched your search.' }}</p>
     {% endif %}
   </section>
+
+  {% if authors or narrators or series %}
+  <aside class="discover-side" aria-label="Authors, narrators and series">
+    {% if authors %}
+    <section class="discover-section" id="discover-authors" aria-labelledby="discover-authors-heading">
+      <h2 id="discover-authors-heading">Authors</h2>
+      <ul class="entity-list">
+        {% for a in authors %}
+        <li class="entity-card">
+          <span class="entity-badge" aria-hidden="true">{{ a.name[:1]|upper }}</span>
+          <span class="entity-text">
+            <a class="entity-name" href="/authors/{{ a.name|urlencode }}">{{ a.name }}</a>
+            <span class="entity-kind">Author</span>
+          </span>
+          {% set follow_kind = 'author' %}
+          {% set follow_name = a.name %}
+          {% set follow_asin = '' %}
+          {% set follow_watch = a.watch %}
+          {% set follow_next = next_path %}
+          {% set follow_compact = true %}
+          {% include "_follow.html" %}
+        </li>
+        {% endfor %}
+      </ul>
+    </section>
+    {% endif %}
+
+    {% if narrators %}
+    <section class="discover-section" id="discover-narrators" aria-labelledby="discover-narrators-heading">
+      <h2 id="discover-narrators-heading">Narrators</h2>
+      <ul class="entity-list">
+        {% for n in narrators %}
+        <li class="entity-card">
+          <span class="entity-badge" aria-hidden="true">{{ n.name[:1]|upper }}</span>
+          <span class="entity-text">
+            <a class="entity-name" href="/narrators/{{ n.name|urlencode }}">{{ n.name }}</a>
+            <span class="entity-kind">Narrator</span>
+          </span>
+          {% set follow_kind = 'narrator' %}
+          {% set follow_name = n.name %}
+          {% set follow_asin = '' %}
+          {% set follow_watch = n.watch %}
+          {% set follow_next = next_path %}
+          {% set follow_compact = true %}
+          {% include "_follow.html" %}
+        </li>
+        {% endfor %}
+      </ul>
+    </section>
+    {% endif %}
+
+    {% if series %}
+    <section class="discover-section" id="discover-series" aria-labelledby="discover-series-heading">
+      <h2 id="discover-series-heading">Series</h2>
+      <ul class="entity-list">
+        {% for s in series %}
+        <li class="entity-card">
+          <span class="entity-badge" aria-hidden="true">{{ s.name[:1]|upper }}</span>
+          <span class="entity-text">
+            <a class="entity-name" href="/series/{{ s.asin }}?name={{ s.name|urlencode }}">{{ s.name }}</a>
+            <span class="entity-kind">Series</span>
+          </span>
+          {% set follow_kind = 'series' %}
+          {% set follow_name = s.name %}
+          {% set follow_asin = s.asin %}
+          {% set follow_watch = s.watch %}
+          {% set follow_next = next_path %}
+          {% set follow_compact = true %}
+          {% include "_follow.html" %}
+        </li>
+        {% endfor %}
+      </ul>
+    </section>
+    {% endif %}
+  </aside>
+  {% endif %}
+</div>
 {% endif %}
 {% endblock %}
