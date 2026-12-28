@@ -7,7 +7,7 @@
 
 <form method="get" action="/search" class="search-page-form">
   <label>Search
-    <input type="search" name="q" value="{{ q }}" placeholder="Title, author, series, ASIN, publisher">
+    <input type="search" name="q" value="{{ q }}" placeholder="Title, author, series, ASIN, publisher" autocomplete="off" spellcheck="false">
   </label>
   <label>Sort
     <select name="sort">
@@ -24,10 +24,28 @@
 {% endif %}
 
 {% if titles %}
-<div class="grid">
-  {% for t in titles %}
-  {% include "_card.html" %}
-  {% endfor %}
-</div>
+<section class="search-section" aria-labelledby="search-local">
+  <h2 id="search-local">In your lists</h2>
+  <div class="grid">
+    {% for t in titles %}
+    {% include "_card.html" %}
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+{% if catalog_titles %}
+<section class="search-section" aria-labelledby="search-catalog">
+  <h2 id="search-catalog">From the Audible catalogue</h2>
+  <div class="grid">
+    {% for t in catalog_titles %}
+    {% include "_card.html" %}
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+{% if catalog_unavailable %}
+<p class="hint">The Audible catalogue is unavailable right now — results only include your own lists.</p>
 {% endif %}
 {% endblock %}

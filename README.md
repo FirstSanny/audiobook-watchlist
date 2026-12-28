@@ -116,8 +116,13 @@ The UI is a PWA and can be installed from the browser ("Add to home screen" /
   twice and flashes "Already following.".
 - `GET /lists` groups titles into the shelves Reserved, Bought, Available in
   Audiobookshelf and Ignored.
-- `GET /search?q=&sort=` searches title, subtitle, authors, series, ASIN and
-  publisher, and can sort by newest, oldest, title or author.
+- `GET /search?q=&sort=` searches your titles (title, subtitle, authors, series,
+  ASIN, publisher; sortable by newest, oldest, title or author) and also asks the
+  live Audible catalogue for matches, shown as a second "From the Audible
+  catalogue" grid.
+- `GET /search/suggest?q=` backs the typeahead in every search box from three
+  characters on: it returns titles, authors, narrators and series (JSON; local
+  matches first, then catalogue hits) that link to their pages.
 - Action forms carry a `next` field so redirects return to the page the form was
   submitted from; only local paths starting with a single `/` are accepted.
 - All routes except `/healthz` and the OIDC login/callback routes require a

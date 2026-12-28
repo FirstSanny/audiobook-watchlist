@@ -1321,8 +1321,10 @@ def create_app(
         request: Request, q: str | None = None, sort: str | None = None
     ) -> HTMLResponse:
         current_user = str(request.session.get("user") or "")
-        query = (q or "").strip()
+        query = " ".join((q or "").split())
         selected_sort = sort if sort in {key for key, _ in SEARCH_SORTS} else "newest"
+        catalog_views: list[dict[str, Any]] = []
+        catalog_unavailable = False
         conn = db.connect(settings.database_path)
         try:
             active = db.effective_settings(conn, settings)
@@ -1335,10 +1337,21 @@ def create_app(
                 _sort_title_views(views, selected_sort)
             else:
                 views = []
+            if query:
+                found = catalog.discover_titles(active, query, **_catalog_params(request))
+                if found is None:
+                    catalog_unavailable = True
+                else:
+                    local_asins = {str(view["asin"]) for view in views}
+                    catalog_views = [
+                        _catalog_title_view(info)
+                        for info in found
+                        if str(info.asin) not in local_asins
+                    ]
             context = _base_context(request, conn, current_user)
             if not query:
                 message = "Search titles by name, author, series, ASIN or publisher."
-            elif not views:
+            elif not views and not catalog_views:
                 message = "No titles matched your search."
             else:
                 message = ""
@@ -1348,12 +1361,115 @@ def create_app(
                     "sort": selected_sort,
                     "sorts": [{"value": key, "label": label} for key, label in SEARCH_SORTS],
                     "titles": views,
+                    "catalog_titles": catalog_views,
+                    "catalog_unavailable": catalog_unavailable,
                     "message": message,
                 }
             )
         finally:
             conn.close()
         return templates.TemplateResponse(request=request, name="search.html", context=context)
+
+    @app.get("/search/suggest")
+    def search_suggest(request: Request, q: str | None = None) -> JSONResponse:
+        current_user = str(request.session.get("user") or "")
+        query = " ".join((q or "").split())
+        empty: dict[str, Any] = {
+            "query": query,
+            "minLength": 3,
+            "titles": [],
+            "authors": [],
+            "narrators": [],
+            "series": [],
+        }
+        if len(query) < 3:
+            return JSONResponse(empty)
+        conn = db.connect(settings.database_path)
+        try:
+            active = db.effective_settings(conn, settings)
+            views = [
+                _title_view(row, current_user, active.abs_base_url) for row in db.list_titles(conn)
+            ]
+        finally:
+            conn.close()
+        needle = query.casefold()
+        local = [view for view in views if _title_matches(view, needle)][:6]
+        found = catalog.discover_titles(active, query, limit=12, **_catalog_params(request))
+        infos = list(found or [])
+        titles: list[dict[str, Any]] = []
+        seen_asins: set[str] = set()
+        for view in local:
+            asin = str(view["asin"])
+            if asin in seen_asins:
+                continue
+            seen_asins.add(asin)
+            titles.append(
+                {
+                    "asin": asin,
+                    "title": str(view["title"]),
+                    "authors": list(view.get("authors") or []),
+                    "url": f"/titles/{asin}",
+                }
+            )
+        for info in infos:
+            if info.asin in seen_asins:
+                continue
+            seen_asins.add(info.asin)
+            titles.append(
+                {
+                    "asin": info.asin,
+                    "title": info.title,
+                    "authors": list(info.authors),
+                    "url": f"/titles/{info.asin}",
+                }
+            )
+        authors: dict[str, dict[str, str]] = {}
+        narrators: dict[str, dict[str, str]] = {}
+        series: dict[str, dict[str, str]] = {}
+
+        def add_author(name: str) -> None:
+            key = " ".join(name.split()).casefold()
+            if key and key not in authors:
+                authors[key] = {"name": name, "url": f"/authors/{quote(name, safe='')}"}
+
+        def add_narrator(name: str) -> None:
+            key = " ".join(name.split()).casefold()
+            if key and key not in narrators:
+                narrators[key] = {"name": name, "url": f"/narrators/{quote(name, safe='')}"}
+
+        def add_series(name: str | None, asin: str | None) -> None:
+            if not name or not asin:
+                return
+            key = asin.upper()
+            if key not in series:
+                series[key] = {
+                    "name": name,
+                    "asin": key,
+                    "url": f"/series/{key}?name={quote(name, safe='')}",
+                }
+
+        for view in local:
+            for author in view.get("authors") or []:
+                add_author(str(author))
+            for narrator in view.get("narrators") or []:
+                add_narrator(str(narrator))
+            add_series(view.get("series_name"), view.get("series_asin"))
+        for info in infos:
+            for author in info.authors:
+                add_author(author)
+            for narrator in info.narrators:
+                add_narrator(narrator)
+            add_series(info.series_name, info.series_asin)
+        return JSONResponse(
+            {
+                "query": query,
+                "minLength": 3,
+                "titles": titles[:8],
+                "authors": list(authors.values())[:6],
+                "narrators": list(narrators.values())[:6],
+                "series": list(series.values())[:6],
+            }
+        )
 
     @app.get("/settings", response_class=HTMLResponse)
     def settings_page(request: Request) -> HTMLResponse:

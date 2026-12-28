@@ -8,7 +8,7 @@
 
 <form class="search-page-form" method="get" action="/discover" role="search">
   <label for="discover-q">Search the Audible catalogue
-    <input id="discover-q" type="search" name="q" value="{{ q }}" placeholder="Title, author, narrator or series" maxlength="200">
+    <input id="discover-q" type="search" name="q" value="{{ q }}" placeholder="Title, author, narrator or series" maxlength="200" autocomplete="off" spellcheck="false">
   </label>
   <button type="submit" class="button">Discover</button>
 </form>

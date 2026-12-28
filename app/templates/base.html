@@ -23,7 +23,7 @@
 
       <form class="search-form search-inline" method="get" action="/search" role="search">
         <label class="visually-hidden" for="header-search">Search titles</label>
-        <input id="header-search" type="search" name="q" value="{{ q|default('') }}" placeholder="Search titles">
+        <input id="header-search" type="search" name="q" value="{{ q|default('') }}" placeholder="Search titles" autocomplete="off" spellcheck="false">
         <button type="submit" class="button secondary">Search</button>
       </form>
 
@@ -46,7 +46,7 @@
           <div class="menu-panel search-panel">
             <form class="search-form" method="get" action="/search" role="search">
               <label class="visually-hidden" for="header-search-mobile">Search titles</label>
-              <input id="header-search-mobile" type="search" name="q" value="{{ q|default('') }}" placeholder="Search titles">
+              <input id="header-search-mobile" type="search" name="q" value="{{ q|default('') }}" placeholder="Search titles" autocomplete="off" spellcheck="false">
               <button type="submit" class="button primary">Search</button>
             </form>
           </div>
@@ -99,5 +99,6 @@
 </footer>
 <script src="/static/pwa.js" defer></script>
 <script src="/static/menu.js" defer></script>
+<script src="/static/suggest.js" defer></script>
 </body>
 </html>

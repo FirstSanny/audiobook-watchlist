@@ -1318,3 +1318,73 @@ def test_header_menu_layout(settings: Settings) -> None:
         account_menu = text.split("account-menu", 1)[1]
         assert "Log out" in account_menu
         assert 'action="/auth/logout"' in account_menu
+
+
+def test_search_merges_catalogue_results(settings: Settings) -> None:
+    fake = FakeCatalog(
+        keyword_results={
+            "dungeon crawler carl": [
+                catalog_product(
+                    "B0CAT00001",
+                    "Dungeon Crawler Carl",
+                    authors=("Matt Dinniman",),
+                    narrators=("Jeff Hays",),
+                    release="2026-05-01",
+                )
+            ]
+        }
+    )
+    with client_for(settings, user="alice", audible_factory=lambda _s: fake) as client:
+        page = client.get("/search", params={"q": "dungeon crawler carl"})
+        assert page.status_code == 200
+        assert "Dungeon Crawler Carl" in page.text
+        assert "From the Audible catalogue" in page.text
+        assert 'href="/titles/B0CAT00001"' in page.text
+        assert "In your lists" not in page.text
+
+
+def test_search_suggest_needs_three_characters(settings: Settings) -> None:
+    with client_for(settings, user="alice") as client:
+        data = client.get("/search/suggest", params={"q": "du"}).json()
+        assert data["minLength"] == 3
+        assert data["titles"] == []
+        assert data["authors"] == []
+        assert data["narrators"] == []
+        assert data["series"] == []
+
+
+def test_search_suggest_returns_all_entity_kinds(settings: Settings) -> None:
+    fake = FakeCatalog(
+        keyword_results={
+            "dungeon": [
+                catalog_product(
+                    "B0CAT00001",
+                    "Dungeon Crawler Carl",
+                    authors=("Matt Dinniman",),
+                    narrators=("Jeff Hays",),
+                    series_asin="B0SER00001",
+                    series_name="Dungeon Crawler Carl",
+                    sequence="1",
+                    release="2026-05-01",
+                )
+            ]
+        }
+    )
+    with client_for(settings, user="alice", audible_factory=lambda _s: fake) as client:
+        data = client.get("/search/suggest", params={"q": "dungeon"}).json()
+        assert any(
+            item["asin"] == "B0CAT00001" and item["url"] == "/titles/B0CAT00001"
+            for item in data["titles"]
+        )
+        assert any(
+            item["name"] == "Matt Dinniman" and item["url"].startswith("/authors/")
+            for item in data["authors"]
+        )
+        assert any(
+            item["name"] == "Jeff Hays" and item["url"].startswith("/narrators/")
+            for item in data["narrators"]
+        )
+        assert any(
+            item["asin"] == "B0SER00001" and item["url"].startswith("/series/B0SER00001")
+            for item in data["series"]
+        )
