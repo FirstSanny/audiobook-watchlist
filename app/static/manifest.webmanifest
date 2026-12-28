@@ -1,0 +1,48 @@
+{
+  "id": "/",
+  "name": "Audiobook Watchlist",
+  "short_name": "Watchlist",
+  "description": "Watches the Audible catalogue for new releases by author, narrator or series.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#0e1014",
+  "background_color": "#0e1014",
+  "icons": [
+    {
+      "src": "/static/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/static/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/static/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Discover",
+      "short_name": "Discover",
+      "url": "/discover"
+    },
+    {
+      "name": "Watched",
+      "short_name": "Watched",
+      "url": "/watched"
+    },
+    {
+      "name": "Lists",
+      "short_name": "Lists",
+      "url": "/lists"
+    }
+  ]
+}

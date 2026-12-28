@@ -1029,3 +1029,30 @@ th {
     transform: none;
   }
 }
+
+
+/* PWA offline page */
+.offline-page {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 70vh;
+  padding: 24px 16px;
+}
+
+.offline-panel {
+  max-width: 460px;
+  margin: 0 auto;
+  padding: 32px 24px;
+  text-align: center;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.offline-mark {
+  margin: 0 0 8px;
+  font-size: 42px;
+  line-height: 1;
+  color: var(--accent);
+}

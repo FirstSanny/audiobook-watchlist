@@ -13,7 +13,14 @@ from urllib.parse import parse_qs, quote
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    Response,
+)
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
@@ -30,7 +37,17 @@ from .scanner import load_effective_settings, run_scan
 
 logger = logging.getLogger(__name__)
 
-PUBLIC_PATHS = frozenset({"/healthz", "/auth/login", "/auth/callback"})
+PUBLIC_PATHS = frozenset(
+    {
+        "/healthz",
+        "/auth/login",
+        "/auth/callback",
+        "/manifest.webmanifest",
+        "/sw.js",
+        "/offline",
+        "/favicon.ico",
+    }
+)
 STATE_LABELS = {
     "new": "New",
     "reserved": "Reserved",
@@ -414,6 +431,30 @@ def create_app(
         same_site="lax",
         https_only=settings.session_cookie_secure,
     )
+
+    @app.get("/manifest.webmanifest", include_in_schema=False)
+    async def web_manifest() -> Response:
+        return Response(
+            content=(static_dir / "manifest.webmanifest").read_text(encoding="utf-8"),
+            media_type="application/manifest+json",
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+
+    @app.get("/sw.js", include_in_schema=False)
+    async def service_worker() -> Response:
+        return Response(
+            content=(static_dir / "sw.js").read_text(encoding="utf-8"),
+            media_type="text/javascript",
+            headers={"Service-Worker-Allowed": "/", "Cache-Control": "no-cache"},
+        )
+
+    @app.get("/offline", response_class=HTMLResponse, include_in_schema=False)
+    async def offline_page(request: Request) -> Any:
+        return templates.TemplateResponse(request=request, name="offline.html", context={})
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    async def favicon() -> FileResponse:
+        return FileResponse(static_dir / "icons" / "favicon-32.png", media_type="image/png")
 
     @app.get("/healthz")
     def healthz() -> JSONResponse:

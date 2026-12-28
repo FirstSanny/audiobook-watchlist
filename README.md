@@ -46,6 +46,21 @@ The Audible catalogue API is undocumented and can change or rate-limit without
 notice. Requests use retries with exponential backoff, and failures are stored in
 the database and shown on the page instead of being swallowed.
 
+## Progressive web app
+
+The UI is a PWA and can be installed from the browser ("Add to home screen" /
+"Install app"):
+
+- `GET /manifest.webmanifest` — app manifest (standalone, dark theme, 192/512 px
+  and maskable icons, shortcuts for Discover, Watched and Lists).
+- `GET /sw.js` — service worker at the root scope: precaches the static shell plus
+  an offline page; navigations are network-first, static assets
+  stale-while-revalidate. Private pages are never cached.
+- `GET /offline` — public fallback page shown when a navigation fails offline.
+- `GET /favicon.ico`, `/static/icons/*` — icons generated from the same
+  dark/orange waveform mark.
+- `app/static/pwa.js` registers the service worker after load.
+
 ## Pages and flow
 
 - `GET /` (**New**) shows a cover grid of titles in state `new`, followed by a

@@ -1239,3 +1239,56 @@ def test_watch_creation_prevents_duplicates_and_accepts_narrator(settings: Setti
             ("author", "Zogarth"),
             ("narrator", "David Nathan"),
         ]
+
+
+def test_pwa_manifest_icons_and_service_worker(settings: Settings) -> None:
+    with client_for(settings, user="alice") as client:
+        response = client.get("/manifest.webmanifest")
+        assert response.status_code == 200
+        manifest = response.json()
+        assert manifest["name"] == "Audiobook Watchlist"
+        assert manifest["short_name"] == "Watchlist"
+        assert manifest["start_url"] == "/"
+        assert manifest["scope"] == "/"
+        assert manifest["display"] == "standalone"
+        assert manifest["theme_color"] == "#0e1014"
+        sizes = {icon["sizes"] for icon in manifest["icons"]}
+        assert {"192x192", "512x512"} <= sizes
+        assert any(icon.get("purpose") == "maskable" for icon in manifest["icons"])
+        for icon in manifest["icons"]:
+            image = client.get(icon["src"])
+            assert image.status_code == 200
+            assert image.content.startswith(b"\x89PNG")
+
+        service_worker = client.get("/sw.js")
+        assert service_worker.status_code == 200
+        assert "javascript" in service_worker.headers["content-type"]
+        assert service_worker.headers["service-worker-allowed"] == "/"
+        assert "addEventListener" in service_worker.text
+        assert "caches" in service_worker.text
+
+        script = client.get("/static/pwa.js")
+        assert script.status_code == 200
+        assert "serviceWorker" in script.text
+
+
+def test_pwa_metadata_on_pages(settings: Settings) -> None:
+    with client_for(settings, user="alice") as client:
+        page = client.get("/")
+        assert 'rel="manifest"' in page.text
+        assert 'name="theme-color"' in page.text
+        assert 'rel="apple-touch-icon"' in page.text
+        assert "/static/pwa.js" in page.text
+        login = client.get("/auth/login", follow_redirects=False)
+        assert login.status_code in (302, 503)
+
+
+def test_pwa_assets_are_public(settings: Settings) -> None:
+    with client_for(settings) as client:
+        for path in ("/manifest.webmanifest", "/sw.js", "/offline", "/favicon.ico"):
+            response = client.get(path, follow_redirects=False)
+            assert response.status_code == 200, path
+        offline = client.get("/offline")
+        assert "offline" in offline.text.lower()
+        favicon = client.get("/favicon.ico")
+        assert favicon.content.startswith(b"\x89PNG")
