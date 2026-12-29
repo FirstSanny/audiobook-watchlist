@@ -3,7 +3,7 @@
 {% block content %}
 <div class="page-head">
   <h1>{{ t('Discover') }}</h1>
-  <p class="lede">{{ t('Search the Audible catalogue for titles, authors, narrators and series.') }}</p>
+  <p class="lede">{{ t('Browse categories, bestsellers and new releases, or search the Audible catalogue.') }}</p>
 </div>
 
 <form class="search-page-form" method="get" action="/discover" role="search">
@@ -13,19 +13,8 @@
   <button type="submit" class="button">{{ t('Discover') }}</button>
 </form>
 
-{% if not q %}
-<div class="empty-state">
-  <h2>{{ t('What do you want to listen to next?') }}</h2>
-  <p>{{ t('Enter a title, author, narrator or series name to search the Audible catalogue.') }}</p>
-  <p class="example-label">{{ t('Try one of these:') }}</p>
-  <p class="example-chips">
-    <a class="example-chip" href="/discover?q=Primal%20Hunter">Primal Hunter</a>
-    <a class="example-chip" href="/discover?q=Agatha%20Christie">Agatha Christie</a>
-    <a class="example-chip" href="/discover?q=David%20Nathan">David Nathan</a>
-    <a class="example-chip" href="/discover?q=Dungeon%20Crawler%20Carl">Dungeon Crawler Carl</a>
-  </p>
-</div>
-{% elif catalog_unavailable %}
+{% if q %}
+{% if catalog_unavailable %}
 <div class="empty-state">
   <h2>{{ t('The catalogue is taking a break') }}</h2>
   <p>{{ t('The Audible catalogue is unavailable right now. Try again later.') }}</p>
@@ -66,6 +55,138 @@
 </ol>
 {% else %}
 <p class="empty">{{ t(message or 'No catalogue titles matched your search.') }}</p>
+{% endif %}
+{% endif %}
+{% elif category or category_missing %}
+{% if catalog_unavailable %}
+<div class="empty-state">
+  <h2>{{ t('The catalogue is taking a break') }}</h2>
+  <p>{{ t('The Audible catalogue is unavailable right now. Try again later.') }}</p>
+</div>
+{% elif category_missing or not category %}
+<div class="empty-state">
+  <h2>{{ t('Category not found') }}</h2>
+  <p>{{ t('This category is not available.') }}</p>
+  <p><a class="button secondary" href="/discover">{{ t('Browse Discover') }}</a></p>
+</div>
+{% else %}
+<div class="category-browse-head">
+  <p class="eyebrow">
+    <a href="/discover">{{ t('Discover') }}</a> /
+    {% if parent_category %}<a href="/discover?category={{ parent_category.id }}">{{ parent_category.name }}</a> / {% endif %}
+    <span>{{ category.name }}</span>
+  </p>
+  <h1>{{ category.name }}</h1>
+  {% if related_categories %}
+  <div class="category-chips">
+    {% for child in related_categories %}
+    <a class="example-chip" href="/discover?category={{ child.id }}">{{ child.name }}</a>
+    {% endfor %}
+  </div>
+  {% endif %}
+</div>
+
+<nav class="sort-tabs" aria-label="{{ t('Sort') }}">
+  {% for option in sort_options %}
+  <a class="sort-tab{% if option.key == sort_key %} active{% endif %}" href="/discover?category={{ category.id }}&sort={{ option.key }}">{{ option.label }}</a>
+  {% endfor %}
+</nav>
+
+{% if titles %}
+<div class="grid">
+  {% for title in titles %}
+  {% include "_card.html" %}
+  {% endfor %}
+</div>
+<nav class="pager" aria-label="{{ t('More pages') }}">
+  {% if page > 0 %}
+  <a class="button secondary" href="/discover?category={{ category.id }}&sort={{ sort_key }}&page={{ page - 1 }}">{{ t('Previous page') }}</a>
+  {% endif %}
+  {% if has_more %}
+  <a class="button secondary" href="/discover?category={{ category.id }}&sort={{ sort_key }}&page={{ page + 1 }}">{{ t('More titles') }}</a>
+  {% endif %}
+</nav>
+{% else %}
+<p class="empty">{{ t('No titles found in this category.') }}</p>
+{% endif %}
+{% endif %}
+{% else %}
+<div class="empty-state">
+  <h2>{{ t('What do you want to listen to next?') }}</h2>
+  <p>{{ t('Enter a title, author, narrator or series name to search the Audible catalogue.') }}</p>
+  <p class="example-label">{{ t('Try one of these:') }}</p>
+  <p class="example-chips">
+    <a class="example-chip" href="/discover?q=Primal%20Hunter">Primal Hunter</a>
+    <a class="example-chip" href="/discover?q=Agatha%20Christie">Agatha Christie</a>
+    <a class="example-chip" href="/discover?q=David%20Nathan">David Nathan</a>
+    <a class="example-chip" href="/discover?q=Dungeon%20Crawler%20Carl">Dungeon Crawler Carl</a>
+  </p>
+</div>
+
+{% if catalog_unavailable %}
+<div class="empty-state">
+  <h2>{{ t('The catalogue is taking a break') }}</h2>
+  <p>{{ t('The Audible catalogue is unavailable right now. Try again later.') }}</p>
+</div>
+{% else %}
+{% if categories %}
+<section class="discover-section" aria-labelledby="discover-categories-heading">
+  <div class="section-head">
+    <h2 id="discover-categories-heading">{{ t('Browse by category') }}</h2>
+  </div>
+  <div class="category-grid">
+    {% for item in categories %}
+    <a class="category-tile" href="/discover?category={{ item.id }}">
+      <span class="category-tile-name">{{ item.name }}</span>
+      {% if item.children %}<span class="category-tile-meta">{{ item.children|length }} {{ t('subcategories') }}</span>{% endif %}
+    </a>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+{% if bestsellers %}
+<section class="discover-section">
+  <div class="section-head">
+    <h2>{{ t('Bestsellers') }}</h2>
+  </div>
+  <div class="card-rail">
+    {% for title in bestsellers %}
+    {% include "_card.html" %}
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+{% if new_titles %}
+<section class="discover-section">
+  <div class="section-head">
+    <h2>{{ t('New releases') }}</h2>
+  </div>
+  <div class="card-rail">
+    {% for title in new_titles %}
+    {% include "_card.html" %}
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+{% if top_rated %}
+<section class="discover-section">
+  <div class="section-head">
+    <h2>{{ t('Top rated') }}</h2>
+  </div>
+  <div class="card-rail">
+    {% for title in top_rated %}
+    {% include "_card.html" %}
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+{% if not categories and not bestsellers and not new_titles and not top_rated %}
+<p class="empty">{{ t('No catalogue titles available right now.') }}</p>
+{% endif %}
 {% endif %}
 {% endif %}
 {% endblock %}

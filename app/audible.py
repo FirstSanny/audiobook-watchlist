@@ -375,6 +375,7 @@ class AudibleClient:
         author: str | None = None,
         narrator: str | None = None,
         keywords: str | None = None,
+        category_id: str | None = None,
         page: int = 0,
         sort: str = "-ReleaseDate",
     ) -> list[dict[str, Any]]:
@@ -390,12 +391,21 @@ class AudibleClient:
             params["narrator"] = narrator
         elif keywords is not None:
             params["keywords"] = keywords
+        elif category_id is not None:
+            params["category_id"] = category_id
         # With no filter at all this is the general catalogue, sorted newest first.
         data = self._get("/1.0/catalog/products", params)
         products = data.get("products")
         if not isinstance(products, list):
             raise AudibleError("Audible API response has no product list")
         return [product for product in products if isinstance(product, dict)]
+
+    def categories(self, *, num_levels: int = 2) -> list[dict[str, Any]]:
+        data = self._get("/1.0/catalog/categories", {"categories_num_levels": num_levels})
+        categories = data.get("categories")
+        if not isinstance(categories, list):
+            raise AudibleError("Audible API response has no category list")
+        return [category for category in categories if isinstance(category, dict)]
 
     def product(self, asin: str) -> dict[str, Any]:
         asin = asin.strip().upper()

@@ -58,6 +58,9 @@ class FakeCatalog:
         narrator_results: dict[str, list[dict]] | None = None,
         keyword_results: dict[str, list[dict]] | None = None,
         details: dict[str, dict] | None = None,
+        categories: list[dict] | None = None,
+        category_results: dict[tuple[str, str, int], list[dict]] | None = None,
+        ranking_results: dict[tuple[str, int], list[dict]] | None = None,
         fail: bool = False,
     ) -> None:
         self.pages = pages or []
@@ -65,12 +68,32 @@ class FakeCatalog:
         self.narrator_results = narrator_results or {}
         self.keyword_results = keyword_results or {}
         self.details = details or {}
+        self.categories_tree = categories or []
+        self.category_results = category_results or {}
+        self.ranking_results = ranking_results or {}
         self.fail = fail
         self.calls: list[tuple[Any, ...]] = []
 
     def search_products(
-        self, *, author=None, narrator=None, keywords=None, page: int = 0, sort=None
+        self,
+        *,
+        author=None,
+        narrator=None,
+        keywords=None,
+        category_id=None,
+        page: int = 0,
+        sort=None,
     ) -> list[dict]:
+        if category_id is not None:
+            self.calls.append(("category", page, category_id, sort))
+            if self.fail:
+                raise AudibleError("catalogue down")
+            return list(self.category_results.get((category_id, sort or "", page), []))
+        if sort in ("BestSellers", "AvgRating"):
+            self.calls.append(("ranking", page, sort))
+            if self.fail:
+                raise AudibleError("catalogue down")
+            return list(self.ranking_results.get((sort, page), []))
         self.calls.append(("search", page, author, narrator, keywords))
         if self.fail:
             raise AudibleError("catalogue down")
@@ -81,6 +104,12 @@ class FakeCatalog:
         if keywords is not None:
             return list(self.keyword_results.get(keywords, []))
         return list(self.pages[page]) if page < len(self.pages) else []
+
+    def categories(self, *, num_levels: int = 2) -> list[dict]:
+        self.calls.append(("categories", num_levels))
+        if self.fail:
+            raise AudibleError("catalogue down")
+        return list(self.categories_tree)
 
     def product(self, asin: str) -> dict:
         self.calls.append(("product", asin))
@@ -1021,6 +1050,141 @@ def test_new_on_audible_skips_preorders_and_respects_limit(settings: Settings) -
     assert len(limited) == 2
 
 
+def test_browse_titles_filters_language_and_passes_category(settings: Settings) -> None:
+    german = catalog_product("B0GER00001", "German Book", language="german")
+    french = catalog_product("B0FRE00001", "French Book", language="french")
+    fake = FakeCatalog(category_results={("123", "BestSellers", 2): [german, french]})
+    infos = catalog.browse_titles(
+        settings,
+        category_id="123",
+        sort="BestSellers",
+        page=2,
+        client_factory=lambda _settings: fake,
+        today=date(2026, 12, 29),
+    )
+    assert infos is not None
+    assert [info.title for info in infos] == ["German Book"]
+    assert ("category", 2, "123", "BestSellers") in fake.calls
+
+
+def test_discover_landing_browses_categories_and_shelves(settings: Settings) -> None:
+    categories = [
+        {
+            "id": "16209910031",
+            "name": "Krimis & Thriller",
+            "children": [
+                {"id": "16209919031", "name": "Krimis"},
+                {"id": "16209934031", "name": "Thriller"},
+            ],
+        },
+        {"id": "16245830031", "name": "Science Fiction & Fantasy", "children": []},
+    ]
+    best = catalog_product("B0BEST0001", "Bestseller Book")
+    fresh = catalog_product("B0NEW00001", "Fresh Browse Book", release="2026-01-01")
+    rated = catalog_product("B0RATE0001", "Rated Book")
+    fake = FakeCatalog(
+        pages=[[fresh]],
+        categories=categories,
+        ranking_results={
+            ("BestSellers", 0): [best],
+            ("AvgRating", 0): [rated],
+        },
+    )
+    with client_for(
+        settings, user="alice", csrf="tok", audible_factory=lambda _settings: fake
+    ) as client:
+        page = client.get("/discover")
+        assert page.status_code == 200
+        assert "Browse by category" in page.text
+        assert "Krimis &amp; Thriller" in page.text
+        assert 'href="/discover?category=16209910031"' in page.text
+        assert "2 subcategories" in page.text
+        assert "Bestsellers" in page.text
+        assert "New releases" in page.text
+        assert "Top rated" in page.text
+        assert "Bestseller Book" in page.text
+        assert "Fresh Browse Book" in page.text
+        assert "Rated Book" in page.text
+        assert 'class="card-rail"' in page.text
+        assert 'class="category-tile"' in page.text
+        assert "Enter a title, author, narrator or series name" in page.text
+
+        calls_before = len(fake.calls)
+        cached = client.get("/discover")
+        assert "Fresh Browse Book" in cached.text
+        assert len(fake.calls) == calls_before
+
+
+def test_discover_category_page_sorts_and_subcategories(settings: Settings) -> None:
+    categories = [
+        {
+            "id": "16209910031",
+            "name": "Krimis & Thriller",
+            "children": [
+                {"id": "16209919031", "name": "Krimis"},
+                {"id": "16209934031", "name": "Thriller"},
+            ],
+        }
+    ]
+    krimi = catalog_product("B0KRIMI001", "Krimi Book")
+    rated = catalog_product("B0KRIMI002", "Rated Krimi")
+    child = catalog_product("B0KRIMI003", "Child Krimi Book")
+    fake = FakeCatalog(
+        categories=categories,
+        category_results={
+            ("16209910031", "BestSellers", 0): [krimi],
+            ("16209910031", "AvgRating", 0): [rated],
+            ("16209919031", "BestSellers", 0): [child],
+        },
+    )
+    with client_for(
+        settings, user="alice", csrf="tok", audible_factory=lambda _settings: fake
+    ) as client:
+        page = client.get("/discover", params={"category": "16209910031"})
+        assert page.status_code == 200
+        assert "Krimis &amp; Thriller" in page.text
+        assert "Krimi Book" in page.text
+        assert 'class="sort-tab active"' in page.text
+        assert 'href="/discover?category=16209919031"' in page.text
+        assert "Thriller" in page.text
+        assert ("category", 0, "16209910031", "BestSellers") in fake.calls
+
+        rated_page = client.get("/discover", params={"category": "16209910031", "sort": "rating"})
+        assert "Rated Krimi" in rated_page.text
+        assert ("category", 0, "16209910031", "AvgRating") in fake.calls
+
+        child_page = client.get("/discover", params={"category": "16209919031"})
+        assert "Child Krimi Book" in child_page.text
+        assert 'href="/discover?category=16209910031"' in child_page.text
+        assert "Thriller" in child_page.text
+
+        missing = client.get("/discover", params={"category": "999999"})
+        assert "This category is not available." in missing.text
+
+
+def test_discover_category_pagination(settings: Settings) -> None:
+    categories = [{"id": "1", "name": "Fantasy", "children": []}]
+    many = [catalog_product(f"B0PAGE{i:04d}", f"Paged {i}") for i in range(24)]
+    second = catalog_product("B0PAGE9999", "Second Page Book")
+    fake = FakeCatalog(
+        categories=categories,
+        category_results={
+            ("1", "BestSellers", 0): many,
+            ("1", "BestSellers", 1): [second],
+        },
+    )
+    with client_for(
+        settings, user="alice", csrf="tok", audible_factory=lambda _settings: fake
+    ) as client:
+        first_page = client.get("/discover", params={"category": "1"})
+        assert "More titles" in first_page.text
+        assert "page=1" in first_page.text
+        second_page = client.get("/discover", params={"category": "1", "page": 1})
+        assert "Second Page Book" in second_page.text
+        assert "Previous page" in second_page.text
+        assert ("category", 1, "1", "BestSellers") in fake.calls
+
+
 def test_home_shows_new_on_audible_row_without_preorders(settings: Settings) -> None:
     released = catalog_product("B0CAT00001", "Fresh Release")
     future = catalog_product("B0CAT00002", "Far Future Book", release=FUTURE)
@@ -1058,6 +1222,9 @@ def test_catalogue_outage_degrades_home_and_discover(settings: Settings) -> None
         discover = client.get("/discover", params={"q": "Zogarth"})
         assert discover.status_code == 200
         assert "The Audible catalogue is unavailable right now." in discover.text
+        landing = client.get("/discover")
+        assert landing.status_code == 200
+        assert "The Audible catalogue is unavailable right now." in landing.text
 
 
 def test_discover_lists_titles_and_entity_links(settings: Settings) -> None:
@@ -1077,7 +1244,8 @@ def test_discover_lists_titles_and_entity_links(settings: Settings) -> None:
         empty = client.get("/discover")
         assert empty.status_code == 200
         assert "Enter a title, author, narrator or series name" in empty.text
-        assert fake.calls == []
+        assert "Browse by category" not in empty.text
+        assert 'class="example-chip"' in empty.text
 
         page = client.get("/discover", params={"q": "primal"})
         assert page.status_code == 200

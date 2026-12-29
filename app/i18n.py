@@ -163,6 +163,23 @@ TRANSLATIONS: dict[str, str] = {
     # Search
     "Title, author, series, ASIN, publisher": "Titel, Autor, Serie, ASIN, Verlag",
     "Sort": "Sortieren",
+    "Browse categories, bestsellers and new releases, or search the Audible catalogue.": (
+        "Kategorien, Bestseller und Neuerscheinungen entdecken oder den "
+        "Audible-Katalog durchsuchen."
+    ),
+    "Browse by category": "Nach Kategorie stöbern",
+    "subcategories": "Unterkategorien",
+    "Bestsellers": "Bestseller",
+    "New releases": "Neuerscheinungen",
+    "Top rated": "Top-Bewertet",
+    "Category not found": "Kategorie nicht gefunden",
+    "This category is not available.": "Diese Kategorie ist nicht verfügbar.",
+    "Browse Discover": "Zurück zu Discover",
+    "Previous page": "Vorherige Seite",
+    "More titles": "Weitere Titel",
+    "More pages": "Weitere Seiten",
+    "No titles found in this category.": "In dieser Kategorie wurden keine Titel gefunden.",
+    "No catalogue titles available right now.": ("Derzeit sind keine Katalogtitel verfügbar."),
     "Search titles by name, author, series, ASIN or publisher.": (
         "Suche Titel nach Name, Autor, Serie, ASIN oder Verlag."
     ),

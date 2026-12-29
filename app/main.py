@@ -66,6 +66,11 @@ LIST_SHELVES = (
     ("present", "Available in Audiobookshelf"),
     ("ignored", "Ignored"),
 )
+DISCOVER_BROWSE_SORTS = (
+    ("best", "BestSellers", "Bestsellers"),
+    ("new", "-ReleaseDate", "New releases"),
+    ("rating", "AvgRating", "Top rated"),
+)
 SEARCH_SORTS = (
     ("newest", "Newest"),
     ("oldest", "Oldest"),
@@ -1599,9 +1604,19 @@ def create_app(
         return templates.TemplateResponse(request=request, name="series.html", context=context)
 
     @app.get("/discover", response_class=HTMLResponse)
-    def discover_page(request: Request, q: str | None = None) -> HTMLResponse:
+    def discover_page(
+        request: Request,
+        q: str | None = None,
+        category: str | None = None,
+        sort: str | None = None,
+        page: int = 0,
+    ) -> HTMLResponse:
         current_user = str(request.session.get("user") or "")
         query = " ".join((q or "").split())
+        category_id = (category or "").strip()
+        sort_keys = {key for key, _, _ in DISCOVER_BROWSE_SORTS}
+        sort_key = sort if sort in sort_keys else "best"
+        page_number = max(0, min(int(page), 100))
         conn = db.connect(settings.database_path)
         try:
             active = db.effective_settings(conn, settings)
@@ -1613,7 +1628,11 @@ def create_app(
             abs_link_base = active.abs_link_base_url
         finally:
             conn.close()
-        next_path = "/discover" + (f"?q={quote(query, safe='')}" if query else "")
+        next_path = "/discover"
+        if query:
+            next_path += f"?q={quote(query, safe='')}"
+        elif category_id:
+            next_path += f"?category={quote(category_id, safe='')}"
         context.update(
             {
                 "q": query,
@@ -1626,31 +1645,124 @@ def create_app(
                 "titles": [],
                 "message": "",
                 "catalog_unavailable": False,
+                "categories": [],
+                "category": None,
+                "parent_category": None,
+                "related_categories": [],
+                "sort_key": sort_key,
+                "sort_options": [
+                    {"key": key, "label": translate(label, lang)}
+                    for key, _, label in DISCOVER_BROWSE_SORTS
+                ],
+                "page": page_number,
+                "has_more": False,
+                "category_missing": False,
+                "bestsellers": [],
+                "new_titles": [],
+                "top_rated": [],
             }
         )
-        if not query:
+        if query:
+            found = catalog.discover_titles(active, query, **_catalog_params(request))
+            if found is None:
+                context["catalog_unavailable"] = True
+                return templates.TemplateResponse(
+                    request=request, name="discover.html", context=context
+                )
+            results = _discover_results(
+                query,
+                found,
+                watch_views,
+                lang,
+                abs_index=abs_index,
+                abs_link_base=abs_link_base,
+            )
+            context["results"] = results
+            context["title_count"] = sum(1 for item in results if item["kind"] == "title")
+            context["entity_count"] = len(results) - int(context["title_count"])
+            if not found:
+                context["message"] = "No catalogue titles matched your search."
             return templates.TemplateResponse(
                 request=request, name="discover.html", context=context
             )
-        found = catalog.discover_titles(active, query, **_catalog_params(request))
-        if found is None:
+
+        catalog_params = _catalog_params(request)
+        if category_id:
+            categories = catalog.category_tree(active, **catalog_params)
+            if categories is None:
+                context["catalog_unavailable"] = True
+                return templates.TemplateResponse(
+                    request=request, name="discover.html", context=context
+                )
+            match = catalog.find_category(categories, category_id)
+            if match is None:
+                context["category_missing"] = True
+                return templates.TemplateResponse(
+                    request=request, name="discover.html", context=context
+                )
+            selected, parent = match
+            api_sort = next(api for key, api, _ in DISCOVER_BROWSE_SORTS if key == sort_key)
+            books = catalog.browse_titles(
+                active,
+                category_id=selected["id"],
+                sort=api_sort,
+                page=page_number,
+                limit=catalog.CATEGORY_PAGE_SIZE,
+                **catalog_params,
+            )
+            if books is None:
+                context["catalog_unavailable"] = True
+                return templates.TemplateResponse(
+                    request=request, name="discover.html", context=context
+                )
+            base_category = parent if parent is not None else selected
+            context.update(
+                {
+                    "category": selected,
+                    "parent_category": parent,
+                    "related_categories": [
+                        child
+                        for child in base_category.get("children", [])
+                        if child["id"] != selected["id"]
+                    ],
+                    "titles": [
+                        _catalog_title_view(
+                            info,
+                            lang,
+                            abs_index=abs_index,
+                            abs_link_base=abs_link_base,
+                        )
+                        for info in books
+                    ],
+                    "has_more": len(books) >= catalog.CATEGORY_PAGE_SIZE,
+                }
+            )
+            return templates.TemplateResponse(
+                request=request, name="discover.html", context=context
+            )
+
+        categories = catalog.category_tree(active, **catalog_params)
+        bestsellers = catalog.browse_titles(active, sort="BestSellers", limit=12, **catalog_params)
+        new_titles = catalog.new_on_audible(active, limit=12, **catalog_params)
+        top_rated = catalog.browse_titles(active, sort="AvgRating", limit=12, **catalog_params)
+        if all(item is None for item in (categories, bestsellers, new_titles, top_rated)):
             context["catalog_unavailable"] = True
             return templates.TemplateResponse(
                 request=request, name="discover.html", context=context
             )
-        results = _discover_results(
-            query,
-            found,
-            watch_views,
-            lang,
-            abs_index=abs_index,
-            abs_link_base=abs_link_base,
-        )
-        context["results"] = results
-        context["title_count"] = sum(1 for item in results if item["kind"] == "title")
-        context["entity_count"] = len(results) - int(context["title_count"])
-        if not found:
-            context["message"] = "No catalogue titles matched your search."
+        context["categories"] = categories or []
+        context["bestsellers"] = [
+            _catalog_title_view(info, lang, abs_index=abs_index, abs_link_base=abs_link_base)
+            for info in (bestsellers or [])
+        ]
+        context["new_titles"] = [
+            _catalog_title_view(info, lang, abs_index=abs_index, abs_link_base=abs_link_base)
+            for info in (new_titles or [])
+        ]
+        context["top_rated"] = [
+            _catalog_title_view(info, lang, abs_index=abs_index, abs_link_base=abs_link_base)
+            for info in (top_rated or [])
+        ]
         return templates.TemplateResponse(request=request, name="discover.html", context=context)
 
     @app.get("/lists", response_class=HTMLResponse)

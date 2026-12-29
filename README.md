@@ -43,6 +43,10 @@ It does not download anything. It reports new titles and tracks the path from
   back gracefully with a note when the catalogue is unreachable.
 - Offers a **Discover** search across the live Audible catalogue: matching titles
   plus clickable author, narrator and series entities with follow buttons.
+- Discover can also be browsed without a search: top-level category tiles from
+  the Audible category tree, category pages with subcategory chips, sorting
+  (bestsellers, new releases, top rated) and paging, plus cover shelves for
+  bestsellers, new releases and top-rated titles on the landing page.
 - Supports follow/unfollow directly on author, narrator and series pages
   (creating, pausing, resuming or deleting the matching watch), with inline
   follow state in Discover chips. Duplicate follows are rejected.

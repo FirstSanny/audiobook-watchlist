@@ -194,12 +194,29 @@ def test_client_supports_narrator_and_unfiltered_catalogue_queries() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request)
+        if request.url.path.endswith("/catalog/categories"):
+            return httpx.Response(
+                200,
+                json={
+                    "categories": [
+                        {
+                            "id": "16209910031",
+                            "name": "Krimis & Thriller",
+                            "children": [{"id": "16209919031", "name": "Krimis"}],
+                        }
+                    ]
+                },
+            )
         return httpx.Response(200, json={"products": [{"asin": "B0TEST0001"}]})
 
     client = AudibleClient("de", transport=httpx.MockTransport(handler), sleep=lambda _: None)
     try:
         assert client.search_products(narrator="David Nathan") == [{"asin": "B0TEST0001"}]
         assert client.search_products(page=2) == [{"asin": "B0TEST0001"}]
+        assert client.search_products(category_id="16209910031", sort="BestSellers") == [
+            {"asin": "B0TEST0001"}
+        ]
+        categories = client.categories(num_levels=2)
     finally:
         client.close()
     narrator_params = calls[0].url.params
@@ -211,6 +228,13 @@ def test_client_supports_narrator_and_unfiltered_catalogue_queries() -> None:
     assert "author" not in page_params
     assert "keywords" not in page_params
     assert "narrator" not in page_params
+    category_params = calls[2].url.params
+    assert category_params["category_id"] == "16209910031"
+    assert category_params["products_sort_by"] == "BestSellers"
+    assert calls[3].url.path == "/1.0/catalog/categories"
+    assert calls[3].url.params["categories_num_levels"] == "2"
+    assert categories[0]["id"] == "16209910031"
+    assert categories[0]["children"][0]["name"] == "Krimis"
 
 
 def test_client_stops_on_non_retryable_status_and_invalid_json() -> None:

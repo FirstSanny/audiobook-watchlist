@@ -1771,3 +1771,133 @@ a.history-row-link:focus-visible .history-title {
   margin: 0.4rem 0;
   color: var(--muted);
 }
+
+/* Discover browse */
+
+.discover-section {
+  margin-top: 1.8rem;
+}
+
+.discover-intro {
+  margin-bottom: 0;
+}
+
+.category-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(165px, 1fr));
+  gap: 0.75rem;
+}
+
+.category-tile {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 0.4rem;
+  min-height: 84px;
+  padding: 0.85rem 0.9rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: linear-gradient(145deg, rgba(248, 153, 28, 0.14), rgba(37, 44, 59, 0.55) 55%, var(--panel));
+  color: var(--text);
+  text-decoration: none;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.category-tile:hover,
+.category-tile:focus-visible {
+  border-color: var(--accent);
+  color: var(--text);
+  transform: translateY(-2px);
+}
+
+.category-tile-name {
+  font-size: 0.92rem;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.category-tile-meta {
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+
+.card-rail {
+  display: flex;
+  gap: 1rem;
+  overflow-x: auto;
+  padding-bottom: 0.55rem;
+  scroll-snap-type: x proximity;
+  scrollbar-color: var(--line) transparent;
+}
+
+.card-rail .card {
+  flex: 0 0 146px;
+  scroll-snap-align: start;
+}
+
+.category-browse-head {
+  margin: 1.25rem 0 1rem;
+}
+
+.category-browse-head .eyebrow {
+  margin: 0 0 0.25rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.category-browse-head .eyebrow a {
+  color: var(--muted);
+  text-decoration: none;
+}
+
+.category-browse-head .eyebrow a:hover {
+  color: var(--accent);
+}
+
+.category-browse-head h1 {
+  margin: 0.1rem 0 0.6rem;
+  font-size: clamp(1.4rem, 4vw, 1.9rem);
+  line-height: 1.2;
+}
+
+.category-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.sort-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0 0 1.1rem;
+}
+
+.sort-tab {
+  padding: 0.35rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--text);
+  text-decoration: none;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.sort-tab:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.sort-tab.active {
+  border-color: var(--accent);
+  background: rgba(248, 153, 28, 0.18);
+  color: var(--accent-strong);
+}
+
+.pager {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-top: 1.25rem;
+}

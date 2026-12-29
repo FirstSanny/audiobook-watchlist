@@ -32,6 +32,7 @@ AudibleClientFactory = Callable[[Settings], Any]
 NEW_ON_AUDIBLE_PAGES = 4
 SERIES_MAX_PAGES = 3
 DISCOVER_SORT = "Relevance"
+CATEGORY_PAGE_SIZE = 24
 _MISSING = object()
 
 
@@ -198,6 +199,107 @@ def _collect(
         if len(results) >= limit:
             break
     return results
+
+
+def category_tree(
+    settings: Settings,
+    *,
+    client_factory: AudibleClientFactory | None = None,
+    cache: CatalogCache | None = None,
+) -> list[dict[str, Any]] | None:
+    def fetch(client: Any) -> list[dict[str, Any]]:
+        raw = client.categories(num_levels=2)
+        if not isinstance(raw, list):
+            raise AudibleError("Audible API response has no category list")
+        return _normalize_categories(raw)
+
+    return _load(
+        settings,
+        key=("categories",),
+        cache=cache,
+        client_factory=client_factory,
+        fetch=fetch,
+    )
+
+
+def _normalize_categories(raw: list[Any]) -> list[dict[str, Any]]:
+    result: list[dict[str, Any]] = []
+    for entry in raw:
+        category = _normalize_category(entry)
+        if category is not None:
+            result.append(category)
+    return result
+
+
+def _normalize_category(entry: Any) -> dict[str, Any] | None:
+    if not isinstance(entry, dict):
+        return None
+    category_id = str(entry.get("id") or "").strip()
+    name = str(entry.get("name") or "").strip()
+    if not category_id or not name:
+        return None
+    children_raw = entry.get("children")
+    children = []
+    if isinstance(children_raw, list):
+        for child in children_raw:
+            normalized = _normalize_category(child)
+            if normalized is not None:
+                children.append(normalized)
+    return {"id": category_id, "name": name, "children": children}
+
+
+def find_category(
+    categories: list[dict[str, Any]], category_id: str
+) -> tuple[dict[str, Any], dict[str, Any] | None] | None:
+    wanted = str(category_id or "").strip()
+    for category in categories:
+        if category["id"] == wanted:
+            return category, None
+        for child in category.get("children", []):
+            if child["id"] == wanted:
+                return child, category
+    return None
+
+
+def browse_titles(
+    settings: Settings,
+    *,
+    category_id: str | None = None,
+    sort: str = "BestSellers",
+    page: int = 0,
+    limit: int = CATEGORY_PAGE_SIZE,
+    today: date | None = None,
+    client_factory: AudibleClientFactory | None = None,
+    cache: CatalogCache | None = None,
+) -> list[ProductInfo] | None:
+    category_key = str(category_id or "").strip()
+    if category_key and not category_key.isdigit():
+        return []
+    day = today or datetime.now(UTC).date()
+    languages = parse_language_list(settings.audible_languages)
+    safe_page = max(0, int(page))
+
+    def accept(product: dict[str, Any]) -> bool:
+        if not languages:
+            return True
+        language = str(product.get("language") or "").strip().lower()
+        return not language or language in languages
+
+    def fetch(client: Any) -> list[ProductInfo]:
+        products = client.search_products(
+            category_id=category_key or None,
+            page=safe_page,
+            sort=sort,
+        )
+        return _collect(products, settings, day, limit=limit, accept=accept)
+
+    return _load(
+        settings,
+        key=("browse", category_key, sort, safe_page, limit),
+        cache=cache,
+        client_factory=client_factory,
+        fetch=fetch,
+    )
 
 
 def discover_titles(
