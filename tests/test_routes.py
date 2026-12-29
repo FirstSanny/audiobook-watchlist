@@ -235,6 +235,7 @@ def test_new_page_shows_grid_and_empty_state(settings: Settings) -> None:
         assert "Preorder · 1 Mar 2027" in page.text
         assert "Preorder" in page.text
         assert "badge-preorder" in page.text
+        assert "cover-tag-right" in page.text
         assert "badge-new" not in page.text
 
 
@@ -329,6 +330,7 @@ def test_abs_public_url_is_used_for_browser_links(settings: Settings) -> None:
         cards = client.get("/lists")
         assert "In Audiobookshelf" in cards.text
         assert "badge-present" in cards.text
+        assert "cover-tag-left" in cards.text
 
 
 def test_catalogue_abs_matches_are_marked_and_preorders_show_badge(settings: Settings) -> None:

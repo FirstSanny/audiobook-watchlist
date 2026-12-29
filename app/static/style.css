@@ -546,18 +546,92 @@ button.danger:hover {
 
 .cover-wrap .cover-badges {
   position: absolute;
-  top: 0.4rem;
-  right: 0.4rem;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 0.25rem;
-  max-width: calc(100% - 0.8rem);
+  inset: 0;
   pointer-events: none;
 }
 
-.cover-wrap .badge {
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
+.cover-badges-left,
+.cover-badges-right {
+  position: absolute;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cover-badges-left {
+  left: 0;
+  align-items: flex-start;
+}
+
+.cover-badges-right {
+  right: 0;
+  align-items: flex-end;
+}
+
+.cover-wrap .cover-tag {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 78px;
+  height: 78px;
+  padding: 0;
+  border-radius: 0;
+  overflow: hidden;
+  pointer-events: none;
+  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.55));
+}
+
+.cover-wrap .cover-tag-left {
+  clip-path: polygon(0 0, 100% 0, 0 100%);
+}
+
+.cover-wrap .cover-tag-right {
+  clip-path: polygon(0 0, 100% 0, 100% 100%);
+}
+
+.cover-tag-text {
+  position: absolute;
+  display: block;
+  font-size: 0.54rem;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.cover-tag-left .cover-tag-text {
+  left: 43%;
+  top: 43%;
+  transform: translate(-50%, -50%) rotate(-45deg);
+}
+
+.cover-tag-right .cover-tag-text {
+  left: 57%;
+  top: 43%;
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+
+.cover-wrap .cover-tag.badge-preorder,
+.cover-wrap .cover-tag.badge-reserved {
+  background: #f8991c;
+  color: #1b1205;
+}
+
+.cover-wrap .cover-tag.badge-present {
+  background: #1f8a5b;
+  color: #f2fff8;
+}
+
+.cover-wrap .cover-tag.badge-bought {
+  background: #2563eb;
+  color: #f5f9ff;
+}
+
+.cover-wrap .cover-tag.badge-ignored {
+  background: #4b5563;
+  color: #f3f4f6;
 }
 
 .card-body {

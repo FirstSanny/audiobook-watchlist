@@ -6,16 +6,23 @@
       {% else %}
       <div class="cover cover-placeholder" aria-hidden="true">{{ title.cover_letter }}</div>
       {% endif %}
-      {% if (not title.catalog and title.state != 'new' and title.state != 'present') or title.in_abs or title.is_preorder %}
-      <span class="cover-badges">
-        {% if not title.catalog and title.state != 'new' and title.state != 'present' %}
-        <span class="badge badge-{{ title.state }}">{{ title.state_label }}</span>
-        {% endif %}
-        {% if title.in_abs %}
-        <span class="badge badge-present">{{ t('In Audiobookshelf') }}</span>
+      {% set show_state = not title.catalog and title.state != 'new' and title.state != 'present' %}
+      {% if show_state or title.in_abs or title.is_preorder %}
+      <span class="cover-badges" aria-hidden="true">
+        {% if show_state or title.in_abs %}
+        <span class="cover-badges-left">
+          {% if show_state %}
+          <span class="badge badge-{{ title.state }} cover-tag cover-tag-left"><span class="cover-tag-text">{{ title.state_label }}</span></span>
+          {% endif %}
+          {% if title.in_abs %}
+          <span class="badge badge-present cover-tag cover-tag-left"><span class="cover-tag-text">{{ t('In Audiobookshelf') }}</span></span>
+          {% endif %}
+        </span>
         {% endif %}
         {% if title.is_preorder %}
-        <span class="badge badge-preorder">{{ t('Preorder') }}</span>
+        <span class="cover-badges-right">
+          <span class="badge badge-preorder cover-tag cover-tag-right"><span class="cover-tag-text">{{ t('Preorder') }}</span></span>
+        </span>
         {% endif %}
       </span>
       {% endif %}
