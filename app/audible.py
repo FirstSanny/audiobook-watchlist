@@ -376,9 +376,10 @@ class AudibleClient:
         narrator: str | None = None,
         keywords: str | None = None,
         page: int = 0,
+        sort: str = "-ReleaseDate",
     ) -> list[dict[str, Any]]:
         params: dict[str, Any] = {
-            "products_sort_by": "-ReleaseDate",
+            "products_sort_by": sort,
             "num_results": PAGE_SIZE,
             "page": page,
             "response_groups": RESPONSE_GROUPS,

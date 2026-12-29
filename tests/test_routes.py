@@ -68,7 +68,7 @@ class FakeCatalog:
         self.calls: list[tuple[Any, ...]] = []
 
     def search_products(
-        self, *, author=None, narrator=None, keywords=None, page: int = 0
+        self, *, author=None, narrator=None, keywords=None, page: int = 0, sort=None
     ) -> list[dict]:
         self.calls.append(("search", page, author, narrator, keywords))
         if self.fail:
@@ -1406,10 +1406,46 @@ def test_discover_result_layout_has_entity_cards_and_nav(settings: Settings) -> 
     ) as client:
         page = client.get("/discover", params={"q": "primal"})
         assert page.status_code == 200
-        assert 'class="result-nav"' in page.text
-        assert 'href="#discover-titles"' in page.text
-        assert page.text.count('class="entity-card"') == 3
-        assert 'class="discover-side"' in page.text
+        assert 'class="discover-results"' in page.text
+        assert 'class="result-item result-title"' in page.text
+        assert page.text.count('class="result-item result-author"') == 1
+        assert page.text.count('class="result-item result-narrator"') == 1
+        assert page.text.count('class="result-item result-series"') == 1
+        assert "Best matches for" in page.text
         empty = client.get("/discover")
         assert 'class="empty-state"' in empty.text
         assert 'class="example-chip"' in empty.text
+
+
+def test_discover_unified_results_rank_best_match_first(settings: Settings) -> None:
+    best = catalog_product(
+        "B0CAT00001",
+        "Dungeon Crawler Carl",
+        authors=("Matt Dinniman",),
+        narrators=("Jeff Hays",),
+        release="2021-01-28",
+        series_asin="B0SER00001",
+        series_name="Dungeon Crawler Carl",
+        sequence="1",
+    )
+    other = catalog_product(
+        "B0CAT00002",
+        "Unrelated Book",
+        authors=("Someone Else",),
+        narrators=("Other Narrator",),
+        release="2026-12-01",
+    )
+    fake = FakeCatalog(keyword_results={"dungeon crawler carl": [best, other]})
+    with client_for(
+        settings, user="alice", csrf="tok", audible_factory=lambda _settings: fake
+    ) as client:
+        page = client.get("/discover", params={"q": "dungeon crawler carl"})
+        assert page.status_code == 200
+        text = page.text
+        assert text.index('result-name">Dungeon Crawler Carl') < text.index(
+            'result-name">Unrelated Book'
+        )
+        assert "Matt Dinniman" in text
+        assert "Jeff Hays" in text
+        assert 'result-kind">Author' in text
+        assert 'result-kind">Narrator' in text

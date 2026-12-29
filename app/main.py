@@ -5,6 +5,7 @@ import calendar
 import json
 import logging
 import re
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -75,6 +76,7 @@ _WATCH_KINDS = frozenset({"author", "narrator", "series"})
 _NUMBER_RE = re.compile(r"^\d+(?:\.\d+)?$")
 _ITEM_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 HISTORY_PAGE_SIZE = 50
+HISTORY_FETCH_PAGE_SIZE = 250
 HISTORY_MAX_SESSIONS = 2000
 HISTORY_USERS_TTL = 300
 HISTORY_SESSIONS_TTL = 120
@@ -509,13 +511,40 @@ def resolve_abs_user(
 
 
 def _fetch_abs_sessions(client: Any, user_id: str) -> list[dict[str, Any]]:
+    """Fetch listening sessions with large pages, remaining pages in parallel."""
+    page_size = HISTORY_FETCH_PAGE_SIZE
+    max_pages = max(1, (HISTORY_MAX_SESSIONS + page_size - 1) // page_size)
+    first = client.user_sessions(user_id, page=0, items_per_page=page_size)
+    if not isinstance(first, dict):
+        raise AbsError("Audiobookshelf sessions response has no sessions list")
+    batches: list[Any] = [first]
+    pages = 1
+    num_pages = first.get("numPages")
+    total = first.get("total")
+    if isinstance(num_pages, int) and num_pages > 0:
+        pages = min(max_pages, num_pages)
+    elif isinstance(total, int) and total > 0:
+        pages = min(max_pages, (total + page_size - 1) // page_size)
+    first_batch = first.get("sessions")
+    if isinstance(first_batch, list) and len(first_batch) < page_size:
+        pages = 1
+    if pages > 1:
+
+        def fetch_page(page: int) -> Any:
+            return client.user_sessions(user_id, page=page, items_per_page=page_size)
+
+        with ThreadPoolExecutor(max_workers=min(6, pages - 1)) as pool:
+            futures = {pool.submit(fetch_page, page): page for page in range(1, pages)}
+            results: dict[int, Any] = {}
+            for future, page in futures.items():
+                try:
+                    results[page] = future.result()
+                except Exception as exc:  # noqa: BLE001 - wrap as AbsError below
+                    raise AbsError(f"Audiobookshelf sessions page {page} failed: {exc}") from exc
+        batches.extend(results[page] for page in range(1, pages))
     sessions: list[dict[str, Any]] = []
     seen: set[str] = set()
-    page = 0
-    page_size = 100
-    max_pages = (HISTORY_MAX_SESSIONS + page_size - 1) // page_size
-    while page < max_pages and len(sessions) < HISTORY_MAX_SESSIONS:
-        data = client.user_sessions(user_id, page=page, items_per_page=page_size)
+    for data in batches:
         batch = data.get("sessions") if isinstance(data, dict) else None
         if not isinstance(batch, list):
             raise AbsError("Audiobookshelf sessions response has no sessions list")
@@ -528,16 +557,9 @@ def _fetch_abs_sessions(client: Any, user_id: str) -> list[dict[str, Any]]:
                     continue
                 seen.add(session_id)
             sessions.append(dict(item))
-        if not batch:
-            break
-        page += 1
-        num_pages = data.get("numPages")
-        if isinstance(num_pages, int) and page >= num_pages:
-            break
-        total = data.get("total")
-        if isinstance(total, int) and len(sessions) >= total:
-            break
-        if not isinstance(total, int) and len(batch) < page_size:
+            if len(sessions) >= HISTORY_MAX_SESSIONS:
+                break
+        if len(sessions) >= HISTORY_MAX_SESSIONS:
             break
     return sessions[:HISTORY_MAX_SESSIONS]
 
@@ -863,6 +885,115 @@ def _history_summary(sessions: list[dict[str, Any]]) -> str:
         f"{_format_listen_time(total_seconds)} listened · "
         f"{_pluralize(len(titles), 'different title')}"
     )
+
+
+def _match_score(query: str, text: str) -> int:
+    """Coarse best-match score (0-100) for a query against one candidate string."""
+    q = " ".join(query.casefold().split())
+    c = " ".join((text or "").casefold().split())
+    if not q or not c:
+        return 0
+    if c == q:
+        return 100
+    if c.startswith(q):
+        return 85
+    if q in c:
+        return 70
+    tokens = q.split()
+    if not tokens:
+        return 0
+    hits = sum(1 for token in tokens if token in c)
+    if hits == len(tokens):
+        return 60
+    if hits:
+        return int(40 * hits / len(tokens))
+    return 0
+
+
+def _discover_results(
+    query: str, found: list[ProductInfo], watch_views: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """One mixed, best-match sorted list of titles, authors, narrators and series."""
+    items: list[dict[str, Any]] = []
+    authors: dict[str, dict[str, Any]] = {}
+    narrators: dict[str, dict[str, Any]] = {}
+    series: dict[str, dict[str, Any]] = {}
+
+    def note(bucket: dict[str, dict[str, Any]], key: str, name: str, rank: int) -> None:
+        if not key:
+            return
+        entry = bucket.get(key)
+        if entry is None:
+            bucket[key] = {"name": name, "count": 1, "best_rank": rank}
+        else:
+            entry["count"] += 1
+            entry["best_rank"] = min(entry["best_rank"], rank)
+
+    for rank, info in enumerate(found):
+        title_score = max(_match_score(query, info.title), _match_score(query, info.subtitle or ""))
+        title_score = max(title_score, int(0.7 * _match_score(query, " ".join(info.authors))))
+        title_score = max(title_score, int(0.7 * _match_score(query, info.series_name or "")))
+        title_score = max(title_score, int(0.7 * _match_score(query, " ".join(info.narrators))))
+        if title_score > 0:
+            title_score += max(0, 20 - rank)
+        view = _catalog_title_view(info)
+        items.append(
+            {
+                "kind": "title",
+                "score": title_score,
+                "order": rank,
+                "asin": info.asin,
+                "title": info.title,
+                "subtitle": info.subtitle,
+                "authors_text": ", ".join(info.authors),
+                "series_text": (info.series_name or "")
+                + (f" #{info.sequence}" if info.series_name and info.sequence else ""),
+                "release_text": view["release_text"],
+                "cover_url": view["cover_url"],
+                "cover_letter": view["cover_letter"],
+                "url": f"/titles/{info.asin}",
+            }
+        )
+        for author in info.authors:
+            note(authors, " ".join(author.split()).casefold(), author, rank)
+        for narrator in info.narrators:
+            note(narrators, " ".join(narrator.split()).casefold(), narrator, rank)
+        if info.series_asin and info.series_name:
+            note(series, info.series_asin.upper(), info.series_name, rank)
+
+    def entity_score(name: str, count: int) -> int:
+        association = 0 if count <= 0 else 40 + min(count, 12) * 3
+        return max(_match_score(query, name), association)
+
+    for kind, bucket, label in (
+        ("author", authors, "Author"),
+        ("narrator", narrators, "Narrator"),
+        ("series", series, "Series"),
+    ):
+        for key, entry in bucket.items():
+            if kind == "series":
+                watch = _find_follow_watch(watch_views, kind="series", asin=key)
+                url = f"/series/{key}?name={quote(entry['name'], safe='')}"
+            else:
+                watch = _find_follow_watch(watch_views, kind=kind, name=entry["name"])
+                prefix = "/authors/" if kind == "author" else "/narrators/"
+                url = prefix + quote(entry["name"], safe="")
+            items.append(
+                {
+                    "kind": kind,
+                    "score": entity_score(entry["name"], entry["count"]),
+                    "order": entry["best_rank"],
+                    "name": entry["name"],
+                    "name_url": url,
+                    "kind_label": label,
+                    "watch": watch,
+                    "asin": key if kind == "series" else "",
+                }
+            )
+
+    kind_priority = {"title": 0, "series": 1, "author": 2, "narrator": 3}
+    items.sort(key=lambda item: (-int(item["score"]), kind_priority[item["kind"]], item["order"]))
+    return items
 
 
 def create_app(
@@ -1298,36 +1429,10 @@ def create_app(
             return templates.TemplateResponse(
                 request=request, name="discover.html", context=context
             )
-        context["titles"] = [_catalog_title_view(info) for info in found]
-        authors: dict[str, dict[str, Any]] = {}
-        narrators: dict[str, dict[str, Any]] = {}
-        series_entities: dict[str, dict[str, Any]] = {}
-        for info in found:
-            for author in info.authors:
-                key = " ".join(author.split()).casefold()
-                if not key or key in authors:
-                    continue
-                watch = _find_follow_watch(watch_views, kind="author", name=author)
-                authors[key] = {"name": author, "watch": watch}
-            for narrator in info.narrators:
-                key = " ".join(narrator.split()).casefold()
-                if not key or key in narrators:
-                    continue
-                watch = _find_follow_watch(watch_views, kind="narrator", name=narrator)
-                narrators[key] = {"name": narrator, "watch": watch}
-            if info.series_asin:
-                series_key = info.series_asin.upper()
-                if series_key in series_entities:
-                    continue
-                watch = _find_follow_watch(watch_views, kind="series", asin=series_key)
-                series_entities[series_key] = {
-                    "asin": series_key,
-                    "name": info.series_name or series_key,
-                    "watch": watch,
-                }
-        context["authors"] = list(authors.values())
-        context["narrators"] = list(narrators.values())
-        context["series"] = list(series_entities.values())
+        results = _discover_results(query, found, watch_views)
+        context["results"] = results
+        context["title_count"] = sum(1 for item in results if item["kind"] == "title")
+        context["entity_count"] = len(results) - int(context["title_count"])
         if not found:
             context["message"] = "No catalogue titles matched your search."
         return templates.TemplateResponse(request=request, name="discover.html", context=context)
@@ -1920,16 +2025,17 @@ def create_app(
             _flash(request, "Watch not found.", "warning")
         return _redirect_back(form, "/watched")
 
-    @app.get("/history", response_class=HTMLResponse)
-    def history_page(
+    def _history_data(
         request: Request,
-        q: str = "",
-        range_value: str = Query("all", alias="range"),
-        type_value: str = Query("all", alias="type"),
-        device: str = "all",
-        sort: str = "newest",
-        page: str = "1",
-    ) -> HTMLResponse:
+        *,
+        q: str,
+        range_value: str,
+        type_value: str,
+        device: str,
+        sort: str,
+        page: str,
+    ) -> tuple[str, dict[str, Any]]:
+        """Compute the listening-history view model (state + template context)."""
         current_user = str(request.session.get("user") or "")
         query = " ".join((q or "").split())
         range_key = range_value if range_value in dict(HISTORY_RANGES) else "all"
@@ -1973,16 +2079,16 @@ def create_app(
         )
         if reason != "ok" or abs_user is None:
             context["history_state"] = reason if reason != "ok" else "unavailable"
-            return templates.TemplateResponse(request=request, name="history.html", context=context)
+            return context["history_state"], context
         user_id = str(abs_user.get("id") or "").strip()
         if not user_id:
             context["history_state"] = "unmapped"
-            return templates.TemplateResponse(request=request, name="history.html", context=context)
+            return "unmapped", context
         try:
             sessions = _load_history_sessions(request, active, user_id)
         except AbsError:
             context["history_state"] = "unavailable"
-            return templates.TemplateResponse(request=request, name="history.html", context=context)
+            return "unavailable", context
         devices: set[str] = set()
         for session in sessions:
             devices.update(_session_device_names(session))
@@ -2027,7 +2133,104 @@ def create_app(
                 "next_url": page_url(page_number + 1) if page_number < total_pages else "",
             }
         )
+        return "ok", context
+
+    @app.get("/history", response_class=HTMLResponse)
+    def history_page(
+        request: Request,
+        q: str = "",
+        range_value: str = Query("all", alias="range"),
+        type_value: str = Query("all", alias="type"),
+        device: str = "all",
+        sort: str = "newest",
+        page: str = "1",
+        full: str = "",
+    ) -> HTMLResponse:
+        if (full or "") == "1":
+            state, context = _history_data(
+                request,
+                q=q,
+                range_value=range_value,
+                type_value=type_value,
+                device=device,
+                sort=sort,
+                page=page,
+            )
+            context["full_render"] = state == "ok"
+            return templates.TemplateResponse(request=request, name="history.html", context=context)
+
+        current_user = str(request.session.get("user") or "")
+        conn = db.connect(settings.database_path)
+        try:
+            active = db.effective_settings(conn, settings)
+            context = _base_context(request, conn, current_user)
+            abs_user, reason = resolve_abs_user(conn, active, request)
+        finally:
+            conn.close()
+        range_key = range_value if range_value in dict(HISTORY_RANGES) else "all"
+        type_key = type_value if type_value in dict(HISTORY_TYPES) else "all"
+        sort_key = sort if sort in dict(HISTORY_SORTS) else "newest"
+        device_key = (device or "all").strip() or "all"
+        params = {
+            "q": " ".join((q or "").split()),
+            "range": range_key,
+            "type": type_key,
+            "device": device_key,
+            "sort": sort_key,
+            "page": page,
+        }
+        context.update(
+            {
+                "history_state": "loading",
+                "q": params["q"],
+                "range_key": range_key,
+                "type_key": type_key,
+                "device_key": device_key,
+                "sort_key": sort_key,
+                "range_options": [{"value": v, "label": label} for v, label in HISTORY_RANGES],
+                "type_options": [{"value": v, "label": label} for v, label in HISTORY_TYPES],
+                "sort_options": [{"value": v, "label": label} for v, label in HISTORY_SORTS],
+                "device_options": [],
+                "rows": [],
+                "summary": "",
+                "page": 1,
+                "total_pages": 0,
+                "prev_url": "",
+                "next_url": "",
+                "lookup_email": str(request.session.get("email") or "").strip(),
+                "lookup_name": current_user,
+                "full_render": False,
+                "rows_url": "/history/rows?" + urlencode(params),
+                "full_url": "/history?full=1&" + urlencode(params),
+            }
+        )
+        if reason != "ok" or abs_user is None or not str(abs_user.get("id") or "").strip():
+            context["history_state"] = reason if reason != "ok" else "unavailable"
         return templates.TemplateResponse(request=request, name="history.html", context=context)
+
+    @app.get("/history/rows", response_class=HTMLResponse)
+    def history_rows(
+        request: Request,
+        q: str = "",
+        range_value: str = Query("all", alias="range"),
+        type_value: str = Query("all", alias="type"),
+        device: str = "all",
+        sort: str = "newest",
+        page: str = "1",
+    ) -> HTMLResponse:
+        state, context = _history_data(
+            request,
+            q=q,
+            range_value=range_value,
+            type_value=type_value,
+            device=device,
+            sort=sort,
+            page=page,
+        )
+        context["history_state"] = state
+        return templates.TemplateResponse(
+            request=request, name="history_data.html", context=context
+        )
 
     @app.get("/history/cover/{library_item_id}")
     def history_cover(request: Request, library_item_id: str) -> Response:

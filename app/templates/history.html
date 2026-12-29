@@ -6,94 +6,15 @@
   <p class="lede">Your Audiobookshelf listening history, matched to this login by email or username.</p>
 </div>
 
-{% if history_state == 'not_configured' %}
-<p class="empty">Audiobookshelf is not configured. {% if is_admin %}<a href="/settings">Configure Audiobookshelf in Settings</a>.{% else %}Ask an admin to configure Audiobookshelf in Settings.{% endif %}</p>
-{% elif history_state == 'unavailable' %}
-<p class="empty">Listening history is unavailable right now. Audiobookshelf could not be reached. Try again later.</p>
-{% elif history_state == 'unmapped' %}
-<section class="panel">
-  <h2>No matching Audiobookshelf user</h2>
-  <p>This login could not be matched to an Audiobookshelf user.</p>
-  <p class="muted">Looked for email <strong>{{ lookup_email or '—' }}</strong> and username <strong>{{ lookup_name or '—' }}</strong>.</p>
-</section>
+{% if history_state == 'loading' %}
+<div id="history-app" data-src="{{ rows_url }}">
+  <p class="history-loading" role="status">Loading listening history…</p>
+</div>
+<noscript>
+  <p class="empty">JavaScript is off. <a href="{{ full_url }}">Load the list</a>.</p>
+</noscript>
+<script src="/static/history.js" defer></script>
 {% else %}
-<p class="history-summary">{{ summary }}</p>
-
-<form class="filters" method="get" action="/history">
-  <label>Search
-    <input type="search" name="q" value="{{ q }}" placeholder="Title, author, narrator, ASIN">
-  </label>
-  <label>Time range
-    <select name="range">
-      {% for option in range_options %}
-      <option value="{{ option.value }}" {% if option.value == range_key %}selected{% endif %}>{{ option.label }}</option>
-      {% endfor %}
-    </select>
-  </label>
-  <label>Type
-    <select name="type">
-      {% for option in type_options %}
-      <option value="{{ option.value }}" {% if option.value == type_key %}selected{% endif %}>{{ option.label }}</option>
-      {% endfor %}
-    </select>
-  </label>
-  <label>Device
-    <select name="device">
-      <option value="all" {% if device_key == 'all' %}selected{% endif %}>All devices</option>
-      {% for name in device_options %}
-      <option value="{{ name }}" {% if name == device_key %}selected{% endif %}>{{ name }}</option>
-      {% endfor %}
-    </select>
-  </label>
-  <label>Sort
-    <select name="sort">
-      {% for option in sort_options %}
-      <option value="{{ option.value }}" {% if option.value == sort_key %}selected{% endif %}>{{ option.label }}</option>
-      {% endfor %}
-    </select>
-  </label>
-  <div class="filter-actions">
-    <button type="submit" class="button">Apply</button>
-    <a class="button secondary" href="/history">Reset</a>
-  </div>
-</form>
-
-{% if not rows %}
-<p class="empty">No listening sessions match these filters.</p>
-{% else %}
-<ul class="history-list">
-  {% for row in rows %}
-  <li class="history-row">
-    {% if row.url %}<a class="history-row-link" href="{{ row.url }}">{% else %}<div class="history-row-link">{% endif %}
-      <div class="history-cover" aria-hidden="true">
-        <span>{{ row.cover_letter }}</span>
-        {% if row.has_cover %}<img src="{{ row.cover_url }}" alt="" loading="lazy" width="64" height="96">{% endif %}
-      </div>
-      <div class="history-body">
-        <h3 class="history-title">{{ row.title }}</h3>
-        {% if row.author_text %}<p class="history-author">by {{ row.author_text }}</p>{% endif %}
-        {% if row.series_text %}<p class="history-series">{{ row.series_text }}</p>{% endif %}
-        <p class="history-meta">
-          <span>Last session: {{ row.date_text }}</span>
-          <span>{{ row.time_text }}</span>
-          <span>{{ row.progress_text }}</span>
-        </p>
-        {% if row.sessions_count > 1 %}
-        <p class="history-more">{{ row.sessions_count }} sessions · {{ row.total_time_text }} in total</p>
-        {% endif %}
-      </div>
-    {% if row.url %}</a>{% else %}</div>{% endif %}
-  </li>
-  {% endfor %}
-</ul>
-{% endif %}
-
-{% if total_pages > 1 %}
-<nav class="pagination" aria-label="Listening history pages">
-  {% if prev_url %}<a class="button secondary" href="{{ prev_url }}" rel="prev">Previous</a>{% endif %}
-  <span class="muted">Page {{ page }} of {{ total_pages }}</span>
-  {% if next_url %}<a class="button secondary" href="{{ next_url }}" rel="next">Next</a>{% endif %}
-</nav>
-{% endif %}
+  {% include "history_data.html" %}
 {% endif %}
 {% endblock %}

@@ -146,7 +146,7 @@ def history_client(
 
 def test_history_requires_login(settings: Settings) -> None:
     with client_for(settings) as client:
-        response = client.get("/history", follow_redirects=False)
+        response = client.get("/history?full=1", follow_redirects=False)
         cover = client.get("/history/cover/item-1", follow_redirects=False)
     assert response.status_code == 302
     assert response.headers["location"] == "/auth/login"
@@ -155,7 +155,7 @@ def test_history_requires_login(settings: Settings) -> None:
 
 def test_history_not_configured(settings: Settings) -> None:
     with client_for(settings, user="alice", csrf="tok") as client:
-        page = client.get("/history")
+        page = client.get("/history?full=1")
         cover = client.get("/history/cover/item-1")
     assert page.status_code == 200
     assert "not configured" in page.text
@@ -174,7 +174,7 @@ def test_history_page_links_in_nav(settings: Settings) -> None:
 def test_history_unmapped_explains_looked_up_identity(settings: Settings) -> None:
     fake = FakeHistoryAbs(users=USERS)
     with history_client(settings, fake, user="Stranger", email="stranger@example.com") as client:
-        page = client.get("/history")
+        page = client.get("/history?full=1")
     assert page.status_code == 200
     assert "could not be matched to an Audiobookshelf user" in page.text
     assert "stranger@example.com" in page.text
@@ -196,7 +196,7 @@ def test_history_email_match_wins_over_username(settings: Settings) -> None:
         user="FirstSanny",
         email="ALE.BARTSCH@GMAIL.COM",
     ) as client:
-        page = client.get("/history")
+        page = client.get("/history?full=1")
     assert "Email Match Book" in page.text
     assert "Username Match Book" not in page.text
     assert fake.session_calls == [("u-email", 0)]
@@ -208,7 +208,7 @@ def test_history_username_fallback(settings: Settings) -> None:
         sessions={"u-name": [make_session("s1", title="Username Fallback Book")]},
     )
     with history_client(settings, fake, user="firstsanny", email="nobody@example.com") as client:
-        page = client.get("/history")
+        page = client.get("/history?full=1")
     assert "Username Fallback Book" in page.text
     assert fake.session_calls == [("u-name", 0)]
 
@@ -216,7 +216,7 @@ def test_history_username_fallback(settings: Settings) -> None:
 def test_history_unavailable_when_users_fail(settings: Settings) -> None:
     fake = FakeHistoryAbs(users=USERS, sessions={"u-email": []}, fail_users=True)
     with history_client(settings, fake) as client:
-        page = client.get("/history")
+        page = client.get("/history?full=1")
     assert page.status_code == 200
     assert "unavailable" in page.text
     assert "could not be reached" in page.text
@@ -225,7 +225,7 @@ def test_history_unavailable_when_users_fail(settings: Settings) -> None:
 def test_history_unavailable_when_sessions_fail(settings: Settings) -> None:
     fake = FakeHistoryAbs(users=USERS, sessions={"u-email": []}, fail_sessions=True)
     with history_client(settings, fake, user="akadmin", email="ale.bartsch@gmail.com") as client:
-        page = client.get("/history")
+        page = client.get("/history?full=1")
     assert page.status_code == 200
     assert "unavailable" in page.text
 
@@ -278,7 +278,7 @@ def test_history_list_summary_and_filters(settings: Settings) -> None:
         covers={"item-s1": b"\xff\xd8\xffcover"},
     )
     with history_client(settings, fake, user="akadmin", email="ale.bartsch@gmail.com") as client:
-        page = client.get("/history")
+        page = client.get("/history?full=1")
         assert page.status_code == 200
         assert "The Cradle" in page.text
         assert "by Will Wight" in page.text
@@ -296,56 +296,56 @@ def test_history_list_summary_and_filters(settings: Settings) -> None:
         assert 'action="/history"' in page.text
         assert 'href="/history"' in page.text  # Reset link
 
-        search = client.get("/history?q=cradle")
+        search = client.get("/history?full=1&q=cradle")
         assert "The Cradle" in search.text
         assert "Cradle Fallback" in search.text
         assert "Tech Talk Daily" not in search.text
         assert "Old Mystery" not in search.text
         assert 'value="cradle"' in search.text
 
-        narrator = client.get("/history?q=travis")
+        narrator = client.get("/history?full=1&q=travis")
         assert "The Cradle" in narrator.text
         assert "Cradle Fallback" in narrator.text
         assert "Tech Talk Daily" not in narrator.text
 
-        publisher = client.get("/history?q=hidden+gnome")
+        publisher = client.get("/history?full=1&q=hidden+gnome")
         assert "The Cradle" in publisher.text
         assert "Cradle Fallback" not in publisher.text
 
-        asin_search = client.get("/history?q=b0test0001")
+        asin_search = client.get("/history?full=1&q=b0test0001")
         assert "The Cradle" in asin_search.text
         assert "Old Mystery" not in asin_search.text
 
-        last_30 = client.get("/history?range=30")
+        last_30 = client.get("/history?full=1&range=30")
         assert "The Cradle" in last_30.text
         assert "Tech Talk Daily" in last_30.text
         assert "Cradle Fallback" in last_30.text
         assert "Old Mystery" not in last_30.text
         assert "3 sessions" in last_30.text
 
-        last_7 = client.get("/history?range=7")
+        last_7 = client.get("/history?full=1&range=7")
         assert "The Cradle" in last_7.text
         assert "Cradle Fallback" in last_7.text
         assert "Tech Talk Daily" not in last_7.text
         assert "2 sessions" in last_7.text
 
-        podcasts = client.get("/history?type=podcast")
+        podcasts = client.get("/history?full=1&type=podcast")
         assert "Tech Talk Daily" in podcasts.text
         assert "The Cradle" not in podcasts.text
         assert "1 session" in podcasts.text
 
-        iphone = client.get("/history?device=iPhone")
+        iphone = client.get("/history?full=1&device=iPhone")
         assert "The Cradle" in iphone.text
         assert "Cradle Fallback" in iphone.text
         assert "Tech Talk Daily" not in iphone.text
         assert "Old Mystery" not in iphone.text
 
-        oldest = client.get("/history?sort=oldest")
+        oldest = client.get("/history?full=1&sort=oldest")
         assert oldest.text.index("Old Mystery") < oldest.text.index("The Cradle")
-        newest = client.get("/history?sort=newest")
+        newest = client.get("/history?full=1&sort=newest")
         assert newest.text.index("The Cradle") < newest.text.index("Old Mystery")
 
-        empty = client.get("/history?q=nothing-matches-this")
+        empty = client.get("/history?full=1&q=nothing-matches-this")
         assert "No listening sessions match these filters." in empty.text
 
     # Sessions are fetched once and reused from the 2-minute cache.
@@ -359,9 +359,9 @@ def test_history_pagination(settings: Settings) -> None:
     ]
     fake = FakeHistoryAbs(users=USERS, sessions={"u-email": sessions})
     with history_client(settings, fake, user="akadmin", email="ale.bartsch@gmail.com") as client:
-        first = client.get("/history")
-        second = client.get("/history?page=2")
-        sorted_oldest = client.get("/history?page=1&sort=oldest")
+        first = client.get("/history?full=1")
+        second = client.get("/history?full=1&page=2")
+        sorted_oldest = client.get("/history?full=1&page=1&sort=oldest")
     assert first.status_code == 200
     assert first.text.count('class="history-row"') == 50
     assert "60 sessions" in first.text
@@ -437,7 +437,7 @@ def test_history_groups_sessions_per_title_and_links_details(settings: Settings)
     ]
     fake = FakeHistoryAbs(users=USERS, sessions={"u-email": sessions})
     with history_client(settings, fake, user="akadmin", email="ale.bartsch@gmail.com") as client:
-        page = client.get("/history")
+        page = client.get("/history?full=1")
         assert page.status_code == 200
         assert page.text.count('class="history-row"') == 2
         assert page.text.count("Dungeon Crawler Carl") == 1
@@ -445,3 +445,30 @@ def test_history_groups_sessions_per_title_and_links_details(settings: Settings)
         assert "Last session:" in page.text
         assert "2 sessions · 25 min in total" in page.text
         assert page.text.count('class="history-row-link"') == 2
+
+
+def test_history_shell_loads_rows_asynchronously(settings: Settings) -> None:
+    sessions = [
+        make_session(
+            "s1",
+            title="Async Book",
+            days_ago=1,
+            time_listening=300,
+            asin="B0HP21MQ8F",
+            library_item_id="item-x",
+        )
+    ]
+    fake = FakeHistoryAbs(users=USERS, sessions={"u-email": sessions})
+    with history_client(settings, fake, user="akadmin", email="ale.bartsch@gmail.com") as client:
+        shell = client.get("/history")
+        assert shell.status_code == 200
+        assert 'id="history-app"' in shell.text
+        assert 'data-src="/history/rows?' in shell.text
+        assert 'class="history-row"' not in shell.text
+        assert "/static/history.js" in shell.text
+        fragment = client.get("/history/rows?q=async")
+        assert fragment.status_code == 200
+        assert "Async Book" in fragment.text
+        assert 'class="history-row"' in fragment.text
+        assert "<!doctype html>" not in fragment.text.lower()
+        assert fake.session_calls == [("u-email", 0)]

@@ -31,6 +31,7 @@ AudibleClientFactory = Callable[[Settings], Any]
 # The catalogue sorts by -ReleaseDate, so the first pages can be all preorders.
 NEW_ON_AUDIBLE_PAGES = 4
 SERIES_MAX_PAGES = 3
+DISCOVER_SORT = "Relevance"
 _MISSING = object()
 
 
@@ -214,7 +215,7 @@ def discover_titles(
     day = today or datetime.now(UTC).date()
 
     def fetch(client: Any) -> list[ProductInfo]:
-        products = client.search_products(keywords=query)
+        products = client.search_products(keywords=query, sort=DISCOVER_SORT)
         return _collect(products, settings, day, limit=limit)
 
     return _load(

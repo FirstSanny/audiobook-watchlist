@@ -70,7 +70,7 @@ class FakeAudible:
         self.detail_calls: list[str] = []
 
     def search_products(
-        self, *, author=None, narrator=None, keywords=None, page: int = 0
+        self, *, author=None, narrator=None, keywords=None, page: int = 0, sort=None
     ) -> list[dict]:
         self.search_calls.append((page, author, keywords, narrator))
         if self.fail_search:
