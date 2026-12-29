@@ -484,6 +484,18 @@ def test_author_page_matches_case_insensitively_and_watch_form(settings: Setting
         assert "Pause" in page.text
         assert ">Follow</button>" not in page.text
         assert "Unfollow" in page.text
+        title_block = page.text[
+            page.text.index('<div class="page-title">') : page.text.index(
+                '<div class="follow-control">'
+            )
+        ]
+        assert "ZOGARTH" in title_block and "badge-following" in title_block
+        follow_block = page.text[
+            page.text.index('<div class="follow-control">') : page.text.index(
+                "</div>", page.text.index('<div class="follow-control">')
+            )
+        ]
+        assert "badge-following" not in follow_block
 
         other_id = make_watch(settings, kind="author", name="Other Watcher", asin=None)
         make_title(

@@ -1,0 +1,4 @@
+{% if follow_watch %}
+<span class="badge badge-following">{{ t('Following') }}</span>
+{% if not follow_watch.active %}<span class="badge badge-paused">{{ t('Paused') }}</span>{% endif %}
+{% endif %}

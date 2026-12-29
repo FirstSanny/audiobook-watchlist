@@ -3,7 +3,11 @@
 {% block content %}
 <div class="page-head">
   <p class="eyebrow">{{ t('Narrator') }}</p>
-  <h1>{{ narrator_name }}</h1>
+  {% set follow_badge = false %}
+  <div class="page-title">
+    <h1>{{ narrator_name }}</h1>
+    {% include "_follow_badge.html" %}
+  </div>
   {% include "_follow.html" %}
   {% if catalog_unavailable %}<p class="muted">{{ t('Live catalogue results are unavailable right now.') }}</p>{% endif %}
 </div>
