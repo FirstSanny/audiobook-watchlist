@@ -385,6 +385,17 @@ def _catalog_params(request: Request) -> dict[str, Any]:
     }
 
 
+def _audible_app_url(audible_url: str | None) -> str:
+    value = str(audible_url or "")
+    if "://" not in value:
+        return ""
+    return "audible://" + value.split("://", 1)[1]
+
+
+def _abs_app_url(item_id: str | None) -> str:
+    return f"audiobookshelf://item/{quote(str(item_id), safe='')}" if item_id else ""
+
+
 def _catalog_title_view(
     info: ProductInfo,
     lang: str = "en",
@@ -425,6 +436,7 @@ def _catalog_title_view(
         "publisher": info.publisher,
         "description": info.description,
         "audible_url": info.audible_url,
+        "audible_app_url": _audible_app_url(info.audible_url),
         "state": "",
         "state_label": "",
         "reserved_by": None,
@@ -432,6 +444,7 @@ def _catalog_title_view(
         "ignored_by": None,
         "in_abs": bool(item_id),
         "abs_url": abs_url,
+        "abs_app_url": _abs_app_url(item_id),
         "can_reserve": False,
         "can_release": False,
         "can_buy": False,
@@ -2677,6 +2690,7 @@ def _title_view(
         "publisher": row["publisher"],
         "description": row["description"],
         "audible_url": row["audible_url"],
+        "audible_app_url": _audible_app_url(row["audible_url"]),
         "state": state,
         "state_label": translate(STATE_LABELS.get(state, state), lang),
         "reserved_by": row["reserved_by"],
@@ -2684,6 +2698,7 @@ def _title_view(
         "ignored_by": row["ignored_by"],
         "in_abs": in_abs,
         "abs_url": abs_url,
+        "abs_app_url": _abs_app_url(item_id),
         "can_reserve": state == "new",
         "can_release": state == "reserved" and row["reserved_by"] == current_user,
         "can_buy": state == "reserved" and row["reserved_by"] == current_user,

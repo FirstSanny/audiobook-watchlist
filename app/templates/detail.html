@@ -64,9 +64,9 @@
     {% endif %}
 
     <div class="actions">
-      <a class="button" href="{{ title.audible_url }}" rel="noopener noreferrer">{{ t('View on Audible') }}</a>
+      <a class="button" href="{{ title.audible_url }}" data-app-url="{{ title.audible_app_url }}" data-app-package="com.audible.application" data-app-intent-scheme="https" rel="noopener noreferrer">{{ t('View on Audible') }}</a>
       {% if title.abs_url %}
-      <a class="button secondary" href="{{ title.abs_url }}" rel="noopener noreferrer">{{ t('Open in Audiobookshelf') }}</a>
+      <a class="button secondary" href="{{ title.abs_url }}" data-app-url="{{ title.abs_app_url }}" data-app-package="com.audiobookshelf.app" rel="noopener noreferrer">{{ t('Open in Audiobookshelf') }}</a>
       {% endif %}
     </div>
 

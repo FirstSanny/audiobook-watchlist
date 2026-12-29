@@ -251,6 +251,10 @@ def test_title_detail_shows_product_facts_and_actions(settings: Settings) -> Non
         assert "Line one. Line two." in page.text
         assert "View on Audible" in page.text
         assert "https://www.audible.de/pd/B0TEST0001" in page.text
+        assert 'data-app-url="audible://www.audible.de/pd/B0TEST0001"' in page.text
+        assert 'data-app-package="com.audible.application"' in page.text
+        assert 'data-app-intent-scheme="https"' in page.text
+        assert "/static/applinks.js" in page.text
         assert "Open in Audiobookshelf" not in page.text
         assert "Reserve (I'll buy it)" in page.text
         assert "Ignore" in page.text
@@ -263,6 +267,8 @@ def test_title_detail_shows_product_facts_and_actions(settings: Settings) -> Non
         present = client.get("/titles/B0TEST0002")
         assert "Open in Audiobookshelf" in present.text
         assert "https://abs.example.com/item/abs-42" in present.text
+        assert 'data-app-url="audiobookshelf://item/abs-42"' in present.text
+        assert 'data-app-package="com.audiobookshelf.app"' in present.text
         assert "Available in Audiobookshelf" in present.text
         assert "In Audiobookshelf" in present.text
         assert 'action="/titles/B0TEST0002/reserve"' not in present.text
@@ -350,6 +356,8 @@ def test_catalogue_abs_matches_are_marked_and_preorders_show_badge(settings: Set
         assert "In Audiobookshelf" in detail.text
         assert "Open in Audiobookshelf" in detail.text
         assert "https://books.example.com/item/abs-cat-1" in detail.text
+        assert 'data-app-url="audiobookshelf://item/abs-cat-1"' in detail.text
+        assert 'data-app-url="audible://www.audible.de/pd/B0CAT00001"' in detail.text
 
 
 def test_title_detail_actions_depend_on_reserver(settings: Settings) -> None:
@@ -1366,6 +1374,12 @@ def test_pwa_manifest_icons_and_service_worker(settings: Settings) -> None:
         script = client.get("/static/pwa.js")
         assert script.status_code == 200
         assert "serviceWorker" in script.text
+
+        app_links = client.get("/static/applinks.js")
+        assert app_links.status_code == 200
+        assert "data-app-url" in app_links.text
+        assert "S.browser_fallback_url" in app_links.text
+        assert "visibilitychange" in app_links.text
 
 
 def test_pwa_metadata_on_pages(settings: Settings) -> None:

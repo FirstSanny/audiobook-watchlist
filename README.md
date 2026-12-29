@@ -23,6 +23,10 @@ It does not download anything. It reports new titles and tracks the path from
 - Marks titles found in Audiobookshelf on cover grids and detail pages and links
   them to the Audiobookshelf item using `ABS_PUBLIC_URL` (falling back to
   `ABS_BASE_URL`).
+- Opens the Audible and Audiobookshelf mobile apps directly from the detail-page
+  buttons on iOS/Android (`audible://`, `audiobookshelf://` deep links and Android
+  intents) and falls back to the web URL when the app is not installed or on a
+  desktop browser.
 - Marks preorders on cover grids and clears the preorder flag on the release
   date; newly available titles trigger the same digest mail and ntfy push as new
   and arrived titles.
