@@ -74,7 +74,9 @@ CREATE TABLE IF NOT EXISTS users (
     username TEXT PRIMARY KEY,
     role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'user')),
     created_at TEXT NOT NULL,
-    last_login_at TEXT
+    last_login_at TEXT,
+    language TEXT,
+    audiobook_languages TEXT
 );
 """
 
@@ -116,6 +118,19 @@ def _ensure_title_columns(conn: sqlite3.Connection) -> None:
     for column, ddl in _TITLE_ADDITIONS.items():
         if column not in existing:
             conn.execute(f"ALTER TABLE titles ADD COLUMN {column} {ddl}")
+
+
+_USER_ADDITIONS: dict[str, str] = {
+    "language": "TEXT",
+    "audiobook_languages": "TEXT",
+}
+
+
+def _ensure_user_columns(conn: sqlite3.Connection) -> None:
+    existing = {str(row["name"]) for row in conn.execute("PRAGMA table_info(users)")}
+    for column, ddl in _USER_ADDITIONS.items():
+        if column not in existing:
+            conn.execute(f"ALTER TABLE users ADD COLUMN {column} {ddl}")
 
 
 _WATCH_TABLE_REBUILD = """
@@ -176,6 +191,7 @@ def init_db(path: str | Path) -> None:
         conn.executescript(SCHEMA)
         _ensure_watch_kinds(conn)
         _ensure_title_columns(conn)
+        _ensure_user_columns(conn)
     finally:
         conn.close()
 
@@ -521,6 +537,31 @@ def set_user_role(conn: sqlite3.Connection, username: str, role: str) -> bool:
 def count_admins(conn: sqlite3.Connection) -> int:
     row = conn.execute("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'").fetchone()
     return int(row["n"]) if row is not None else 0
+
+
+def get_user_preferences(conn: sqlite3.Connection, username: str) -> dict[str, str]:
+    """Return the stored UI language and preferred audiobook languages of a user."""
+    row = get_user(conn, username)
+    if row is None:
+        return {"language": "", "audiobook_languages": ""}
+    return {
+        "language": str(row["language"] or "").strip(),
+        "audiobook_languages": str(row["audiobook_languages"] or "").strip(),
+    }
+
+
+def set_user_preferences(
+    conn: sqlite3.Connection,
+    username: str,
+    *,
+    language: str,
+    audiobook_languages: str,
+) -> bool:
+    cur = conn.execute(
+        "UPDATE users SET language = ?, audiobook_languages = ? WHERE username = ?",
+        (language, audiobook_languages, username),
+    )
+    return cur.rowcount == 1
 
 
 def effective_settings(conn: sqlite3.Connection, base: Settings) -> Settings:

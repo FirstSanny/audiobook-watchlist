@@ -2,17 +2,17 @@
 {% block title %}{{ author_name }} · Audiobook Watchlist{% endblock %}
 {% block content %}
 <div class="page-head">
-  <p class="eyebrow">Author</p>
+  <p class="eyebrow">{{ t('Author') }}</p>
   <h1>{{ author_name }}</h1>
   {% include "_follow.html" %}
-  {% if catalog_unavailable %}<p class="muted">Live catalogue results are unavailable right now.</p>{% endif %}
+  {% if catalog_unavailable %}<p class="muted">{{ t('Live catalogue results are unavailable right now.') }}</p>{% endif %}
 </div>
 
 {% if not titles %}
-<p class="empty">No titles by this author yet.</p>
+<p class="empty">{{ t('No titles by this author yet.') }}</p>
 {% else %}
 <div class="grid">
-  {% for t in titles %}
+  {% for title in titles %}
   {% include "_card.html" %}
   {% endfor %}
 </div>

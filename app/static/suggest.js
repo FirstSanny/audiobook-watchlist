@@ -3,6 +3,26 @@
 (function () {
   var MIN_LENGTH = 3;
   var DEBOUNCE_MS = 220;
+  var german = /^de\b/i.test(document.documentElement.lang || '');
+  var LABELS = german
+    ? {
+        titles: 'Titel',
+        authors: 'Autoren',
+        narrators: 'Sprecher',
+        series: 'Serien',
+        author: 'Autor',
+        narrator: 'Sprecher',
+        seriesOne: 'Serie',
+      }
+    : {
+        titles: 'Titles',
+        authors: 'Authors',
+        narrators: 'Narrators',
+        series: 'Series',
+        author: 'Author',
+        narrator: 'Narrator',
+        seriesOne: 'Series',
+      };
   var inputs = document.querySelectorAll('input[type="search"][name="q"]');
   if (!inputs.length) return;
 
@@ -79,27 +99,27 @@
       options = [];
       activeIndex = -1;
       buildGroup(
-        'Titles',
+        LABELS.titles,
         (data.titles || []).map(function (item) {
           return { label: item.title, meta: (item.authors || []).join(', '), url: item.url };
         })
       );
       buildGroup(
-        'Authors',
+        LABELS.authors,
         (data.authors || []).map(function (item) {
-          return { label: item.name, meta: 'Author', url: item.url };
+          return { label: item.name, meta: LABELS.author, url: item.url };
         })
       );
       buildGroup(
-        'Narrators',
+        LABELS.narrators,
         (data.narrators || []).map(function (item) {
-          return { label: item.name, meta: 'Narrator', url: item.url };
+          return { label: item.name, meta: LABELS.narrator, url: item.url };
         })
       );
       buildGroup(
-        'Series',
+        LABELS.series,
         (data.series || []).map(function (item) {
-          return { label: item.name, meta: 'Series', url: item.url };
+          return { label: item.name, meta: LABELS.seriesOne, url: item.url };
         })
       );
       box.hidden = options.length === 0;

@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}{{ t('Preferences') }} · Audiobook Watchlist{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>{{ t('Preferences') }}</h1>
+  <p class="lede">{{ t('Choose the app language and the audiobook languages you prefer.') }}</p>
+</div>
+
+<form method="post" action="/preferences" class="settings-form">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+
+  <section class="panel" id="language">
+    <h2>{{ t('App language') }}</h2>
+    <label>{{ t('Language') }}
+      <select name="language">
+        {% for option in app_languages %}
+        <option value="{{ option.code }}" {% if option.code == selected_language %}selected{% endif %}>{{ option.label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+  </section>
+
+  <section class="panel" id="audiobook-languages">
+    <h2>{{ t('Audiobook languages') }}</h2>
+    <p class="hint">{{ t('Used as the default language filter for new watches and follows.') }}</p>
+    {% for option in language_options %}
+    <label class="checkbox"><input type="checkbox" name="languages" value="{{ option.code }}" {% if option.code in selected_languages %}checked{% endif %}> {{ option.label }}</label>
+    {% endfor %}
+  </section>
+
+  <div class="actions">
+    <button type="submit" class="button">{{ t('Save preferences') }}</button>
+  </div>
+</form>
+{% endblock %}

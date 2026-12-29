@@ -1,17 +1,17 @@
 {% extends "base.html" %}
-{% block title %}Listening · Audiobook Watchlist{% endblock %}
+{% block title %}{{ t('Listening') }} · Audiobook Watchlist{% endblock %}
 {% block content %}
 <div class="page-head">
-  <h1>Listening</h1>
-  <p class="lede">Your Audiobookshelf listening history, matched to this login by email or username.</p>
+  <h1>{{ t('Listening') }}</h1>
+  <p class="lede">{{ t('Your Audiobookshelf listening history, matched to this login by email or username.') }}</p>
 </div>
 
 {% if history_state == 'loading' %}
 <div id="history-app" data-src="{{ rows_url }}">
-  <p class="history-loading" role="status">Loading listening history…</p>
+  <p class="history-loading" role="status">{{ t('Loading listening history…') }}</p>
 </div>
 <noscript>
-  <p class="empty">JavaScript is off. <a href="{{ full_url }}">Load the list</a>.</p>
+  <p class="empty">{{ t('JavaScript is off.') }} <a href="{{ full_url }}">{{ t('Load the list') }}</a>.</p>
 </noscript>
 <script src="/static/history.js" defer></script>
 {% else %}

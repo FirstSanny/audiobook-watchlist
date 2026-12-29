@@ -1,20 +1,21 @@
 {% extends "base.html" %}
-{% block title %}Settings · Audiobook Watchlist{% endblock %}
+{% block title %}{{ t('Settings') }} · Audiobook Watchlist{% endblock %}
 {% block content %}
 <div class="page-head">
-  <h1>Settings</h1>
-  <p class="lede">Saved values are stored in the database and take precedence over environment variables. They apply to the pages, scheduled scans, mail and push notifications.</p>
+  <h1>{{ t('Settings') }}</h1>
+  <p class="lede">{{ t('Saved values are stored in the database and take precedence over environment variables. They apply to the pages, scheduled scans, mail and push notifications.') }}</p>
+  <p class="muted"><a href="/preferences">{{ t('Preferences') }}</a></p>
 </div>
 
 <section class="panel" id="users">
-  <h2>Users &amp; roles</h2>
+  <h2>{{ t('Users & roles') }}</h2>
   {% if not users %}
-  <p class="empty">No users have signed in yet.</p>
+  <p class="empty">{{ t('No users have signed in yet.') }}</p>
   {% else %}
   <div class="table-wrap">
     <table>
       <thead>
-      <tr><th>Username</th><th>Role</th><th>Created</th><th>Last login</th><th>Change role</th></tr>
+      <tr><th>{{ t('Username') }}</th><th>{{ t('Role') }}</th><th>{{ t('Created') }}</th><th>{{ t('Last login') }}</th><th>{{ t('Change role') }}</th></tr>
       </thead>
       <tbody>
       {% for u in users %}
@@ -22,17 +23,17 @@
         <td>{{ u.username }}</td>
         <td><span class="badge {{ 'badge-admin' if u.role == 'admin' else 'badge-user' }}">{{ u.role }}</span></td>
         <td>{{ u.created_at }}</td>
-        <td>{{ u.last_login_at or 'never' }}</td>
+        <td>{{ u.last_login_at or t('never') }}</td>
         <td>
           <form method="post" action="/settings/users/{{ u.username|urlencode }}/role" class="inline-form">
             <input type="hidden" name="csrf" value="{{ csrf }}">
             <input type="hidden" name="next" value="/settings">
-            <label class="visually-hidden" for="role-{{ loop.index }}">Role for {{ u.username }}</label>
+            <label class="visually-hidden" for="role-{{ loop.index }}">{{ t('Role for {username}', username=u.username) }}</label>
             <select id="role-{{ loop.index }}" name="role">
               <option value="admin" {% if u.role == 'admin' %}selected{% endif %}>admin</option>
               <option value="user" {% if u.role == 'user' %}selected{% endif %}>user</option>
             </select>
-            <button type="submit" class="button secondary">Save</button>
+            <button type="submit" class="button secondary">{{ t('Save') }}</button>
           </form>
         </td>
       </tr>
@@ -48,100 +49,100 @@
   <form method="post" action="/settings/abs" class="settings-form">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="hidden" name="next" value="/settings">
-    <label>Base URL
+    <label>{{ t('Base URL') }}
       <input type="url" name="abs_base_url" value="{{ s.abs_base_url }}" placeholder="https://audiobookshelf.example.com">
     </label>
-    <label>API key <span class="muted">({{ 'configured' if abs_key_set else 'not set' }})</span>
-      <input type="password" name="abs_api_key" value="" autocomplete="new-password" placeholder="Leave blank to keep the current key">
+    <label>{{ t('API key') }} <span class="muted">({{ t('configured') if abs_key_set else t('not set') }})</span>
+      <input type="password" name="abs_api_key" value="" autocomplete="new-password" placeholder="{{ t('Leave blank to keep the current key') }}">
     </label>
-    <label class="checkbox"><input type="checkbox" name="clear_abs_api_key" value="1"> Clear stored key</label>
-    <label>Library
-      <input type="text" name="abs_library" value="{{ s.abs_library }}" placeholder="Library name or id (empty selects the first)">
+    <label class="checkbox"><input type="checkbox" name="clear_abs_api_key" value="1"> {{ t('Clear stored key') }}</label>
+    <label>{{ t('Library') }}
+      <input type="text" name="abs_library" value="{{ s.abs_library }}" placeholder="{{ t('Library name or id (empty selects the first)') }}">
     </label>
-    <button type="submit" class="button">Save Audiobookshelf</button>
+    <button type="submit" class="button">{{ t('Save Audiobookshelf') }}</button>
   </form>
 </section>
 
 <section class="panel" id="mail">
-  <h2>Mail</h2>
+  <h2>{{ t('Mail') }}</h2>
   <form method="post" action="/settings/mail" class="settings-form">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="hidden" name="next" value="/settings">
-    <label>SMTP host
+    <label>{{ t('SMTP host') }}
       <input type="text" name="smtp_host" value="{{ s.smtp_host }}" placeholder="smtp.example.com">
     </label>
-    <label>SMTP port
+    <label>{{ t('SMTP port') }}
       <input type="number" name="smtp_port" value="{{ s.smtp_port }}" min="1" max="65535">
     </label>
-    <label>SMTP user
+    <label>{{ t('SMTP user') }}
       <input type="text" name="smtp_user" value="{{ s.smtp_user }}" autocomplete="off">
     </label>
-    <label>SMTP password <span class="muted">({{ 'configured' if smtp_password_set else 'not set' }})</span>
-      <input type="password" name="smtp_password" value="" autocomplete="new-password" placeholder="Leave blank to keep the current password">
+    <label>{{ t('SMTP password') }} <span class="muted">({{ t('configured') if smtp_password_set else t('not set') }})</span>
+      <input type="password" name="smtp_password" value="" autocomplete="new-password" placeholder="{{ t('Leave blank to keep the current password') }}">
     </label>
-    <label class="checkbox"><input type="checkbox" name="clear_smtp_password" value="1"> Clear stored password</label>
-    <label>Sender address
+    <label class="checkbox"><input type="checkbox" name="clear_smtp_password" value="1"> {{ t('Clear stored password') }}</label>
+    <label>{{ t('Sender address') }}
       <input type="email" name="smtp_from" value="{{ s.smtp_from }}" placeholder="watchlist@example.com">
     </label>
-    <label>Recipients
+    <label>{{ t('Recipients') }}
       <input type="text" name="mail_to" value="{{ s.mail_to }}" placeholder="one@example.com, two@example.com">
     </label>
-    <button type="submit" class="button">Save mail</button>
+    <button type="submit" class="button">{{ t('Save mail') }}</button>
   </form>
 </section>
 
 <section class="panel" id="push">
-  <h2>Push (ntfy)</h2>
-  {% if meta.last_push_at %}<p class="muted">Last push: {{ meta.last_push_at }}</p>{% endif %}
-  {% if meta.last_push_error %}<p class="error">Last push error: {{ meta.last_push_error }}</p>{% endif %}
+  <h2>{{ t('Push (ntfy)') }}</h2>
+  {% if meta.last_push_at %}<p class="muted">{{ t('Last push: {value}', value=meta.last_push_at) }}</p>{% endif %}
+  {% if meta.last_push_error %}<p class="error">{{ t('Last push error: {error}', error=meta.last_push_error) }}</p>{% endif %}
   <form method="post" action="/settings/push" class="settings-form">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="hidden" name="next" value="/settings">
-    <label class="checkbox"><input type="checkbox" name="ntfy_enabled" value="1" {% if s.ntfy_enabled %}checked{% endif %}> Enable push notifications</label>
-    <label>ntfy server URL
+    <label class="checkbox"><input type="checkbox" name="ntfy_enabled" value="1" {% if s.ntfy_enabled %}checked{% endif %}> {{ t('Enable push notifications') }}</label>
+    <label>{{ t('ntfy server URL') }}
       <input type="url" name="ntfy_url" value="{{ s.ntfy_url }}" placeholder="https://ntfy.sh">
     </label>
-    <label>Topic
+    <label>{{ t('Topic') }}
       <input type="text" name="ntfy_topic" value="{{ s.ntfy_topic }}" placeholder="my-watchlist-topic">
     </label>
-    <label>Access token <span class="muted">({{ 'configured' if ntfy_token_set else 'not set' }})</span>
-      <input type="password" name="ntfy_token" value="" autocomplete="new-password" placeholder="Leave blank to keep the current token">
+    <label>{{ t('Access token') }} <span class="muted">({{ t('configured') if ntfy_token_set else t('not set') }})</span>
+      <input type="password" name="ntfy_token" value="" autocomplete="new-password" placeholder="{{ t('Leave blank to keep the current token') }}">
     </label>
-    <label class="checkbox"><input type="checkbox" name="clear_ntfy_token" value="1"> Clear stored token</label>
-    <button type="submit" class="button">Save push settings</button>
+    <label class="checkbox"><input type="checkbox" name="clear_ntfy_token" value="1"> {{ t('Clear stored token') }}</label>
+    <button type="submit" class="button">{{ t('Save push settings') }}</button>
   </form>
   <form method="post" action="/settings/push/test" class="inline-form test-push">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="hidden" name="next" value="/settings">
-    <button type="submit" class="button secondary">Send test push</button>
+    <button type="submit" class="button secondary">{{ t('Send test push') }}</button>
   </form>
 </section>
 
 <section class="panel" id="audible">
-  <h2>Audible &amp; scanning</h2>
+  <h2>{{ t('Audible & scanning') }}</h2>
   <p class="muted">
-    Scan scheduler: {{ 'enabled' if s.scan_enabled else 'disabled' }} (set by SCAN_ENABLED).
-    Current schedule: {{ s.scan_time }} ({{ s.scan_timezone }}).
+    {{ t('Scan scheduler:') }} {{ t('enabled') if s.scan_enabled else t('disabled') }} {{ t('(set by SCAN_ENABLED).') }}
+    {{ t('Current schedule:') }} {{ s.scan_time }} ({{ s.scan_timezone }}).
   </p>
   <form method="post" action="/settings/audible" class="settings-form">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="hidden" name="next" value="/settings">
-    <label>Region
+    <label>{{ t('Region') }}
       <input type="text" name="audible_region" value="{{ s.audible_region }}" maxlength="8">
     </label>
-    <label>Languages
+    <label>{{ t('Languages') }}
       <input type="text" name="audible_languages" value="{{ s.audible_languages }}" maxlength="200">
     </label>
-    <label>Maximum catalogue pages
+    <label>{{ t('Maximum catalogue pages') }}
       <input type="number" name="audible_max_pages" value="{{ s.audible_max_pages }}" min="1">
     </label>
-    <label>Scan time (HH:MM)
+    <label>{{ t('Scan time (HH:MM)') }}
       <input type="text" name="scan_time" value="{{ s.scan_time }}" maxlength="5">
     </label>
-    <label>Scan timezone
+    <label>{{ t('Scan timezone') }}
       <input type="text" name="scan_timezone" value="{{ s.scan_timezone }}" maxlength="64">
     </label>
-    <button type="submit" class="button">Save Audible settings</button>
+    <button type="submit" class="button">{{ t('Save Audible settings') }}</button>
   </form>
 </section>
 {% endblock %}

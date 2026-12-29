@@ -1,33 +1,33 @@
 {% extends "base.html" %}
-{% block title %}Search · Audiobook Watchlist{% endblock %}
+{% block title %}{{ t('Search') }} · Audiobook Watchlist{% endblock %}
 {% block content %}
 <div class="page-head">
-  <h1>Search</h1>
+  <h1>{{ t('Search') }}</h1>
 </div>
 
 <form method="get" action="/search" class="search-page-form">
-  <label>Search
-    <input type="search" name="q" value="{{ q }}" placeholder="Title, author, series, ASIN, publisher" autocomplete="off" spellcheck="false">
+  <label>{{ t('Search') }}
+    <input type="search" name="q" value="{{ q }}" placeholder="{{ t('Title, author, series, ASIN, publisher') }}" autocomplete="off" spellcheck="false">
   </label>
-  <label>Sort
+  <label>{{ t('Sort') }}
     <select name="sort">
       {% for option in sorts %}
       <option value="{{ option.value }}" {% if option.value == sort %}selected{% endif %}>{{ option.label }}</option>
       {% endfor %}
     </select>
   </label>
-  <button type="submit" class="button">Search</button>
+  <button type="submit" class="button">{{ t('Search') }}</button>
 </form>
 
 {% if message %}
-<p class="empty">{{ message }}</p>
+<p class="empty">{{ t(message) }}</p>
 {% endif %}
 
 {% if titles %}
 <section class="search-section" aria-labelledby="search-local">
-  <h2 id="search-local">In your lists</h2>
+  <h2 id="search-local">{{ t('In your lists') }}</h2>
   <div class="grid">
-    {% for t in titles %}
+    {% for title in titles %}
     {% include "_card.html" %}
     {% endfor %}
   </div>
@@ -36,9 +36,9 @@
 
 {% if catalog_titles %}
 <section class="search-section" aria-labelledby="search-catalog">
-  <h2 id="search-catalog">From the Audible catalogue</h2>
+  <h2 id="search-catalog">{{ t('From the Audible catalogue') }}</h2>
   <div class="grid">
-    {% for t in catalog_titles %}
+    {% for title in catalog_titles %}
     {% include "_card.html" %}
     {% endfor %}
   </div>
@@ -46,6 +46,6 @@
 {% endif %}
 
 {% if catalog_unavailable %}
-<p class="hint">The Audible catalogue is unavailable right now — results only include your own lists.</p>
+<p class="hint">{{ t('The Audible catalogue is unavailable right now — results only include your own lists.') }}</p>
 {% endif %}
 {% endblock %}

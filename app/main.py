@@ -24,6 +24,8 @@ from fastapi.responses import (
 )
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from jinja2 import pass_context
+from markupsafe import Markup, escape
 from pydantic import ValidationError
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.sessions import SessionMiddleware
@@ -34,6 +36,7 @@ from .audible import ProductInfo
 from .auth import create_oauth, csrf_matches, new_csrf_token
 from .catalog import AudibleClientFactory, CatalogCache
 from .config import Settings, parse_language_list
+from .i18n import SUPPORTED_LANGUAGES, translate, translate_plural
 from .notify import NotifyError, send_ntfy
 from .scanner import load_effective_settings, run_scan
 
@@ -96,6 +99,21 @@ HISTORY_SORTS = (
     ("newest", "Newest first"),
     ("oldest", "Oldest first"),
 )
+APP_LANGUAGE_OPTIONS = (
+    ("en", "English"),
+    ("de", "Deutsch"),
+)
+AUDIOBOOK_LANGUAGE_OPTIONS = (
+    ("german", "German"),
+    ("english", "English"),
+    ("french", "French"),
+    ("spanish", "Spanish"),
+    ("italian", "Italian"),
+    ("dutch", "Dutch"),
+    ("polish", "Polish"),
+    ("swedish", "Swedish"),
+    ("japanese", "Japanese"),
+)
 
 
 class LoginRequiredMiddleware(BaseHTTPMiddleware):
@@ -141,7 +159,7 @@ async def _scheduler_loop(base_settings: Settings, stop_event: asyncio.Event) ->
             logger.exception("Scheduled scan failed unexpectedly")
 
 
-async def read_form(request: Request) -> dict[str, str]:
+async def read_form_values(request: Request) -> dict[str, list[str]]:
     body = await request.body()
     if len(body) > 65536:
         raise HTTPException(status_code=413, detail="Form body too large")
@@ -153,11 +171,19 @@ async def read_form(request: Request) -> dict[str, str]:
         parsed = parse_qs(text, keep_blank_values=True, max_num_fields=50)
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid form data") from None
-    return {key: values[0] for key, values in parsed.items() if values}
+    return {key: values for key, values in parsed.items() if values}
 
 
-def _flash(request: Request, message: str, level: str = "info") -> None:
-    request.session["flash"] = {"message": message, "level": level}
+async def read_form(request: Request) -> dict[str, str]:
+    values = await read_form_values(request)
+    return {key: entries[0] for key, entries in values.items() if entries}
+
+
+def _flash(request: Request, message: str, level: str = "info", **params: Any) -> None:
+    payload: dict[str, Any] = {"message": message, "level": level}
+    if params:
+        payload["params"] = params
+    request.session["flash"] = payload
 
 
 def _csrf_for(request: Request) -> str:
@@ -171,6 +197,14 @@ def _csrf_for(request: Request) -> str:
 async def _read_form_and_csrf(request: Request) -> dict[str, str]:
     form = await read_form(request)
     if not csrf_matches(request, form.get("csrf", "")):
+        raise HTTPException(status_code=400, detail="Invalid CSRF token")
+    return form
+
+
+async def _read_form_values_and_csrf(request: Request) -> dict[str, list[str]]:
+    form = await read_form_values(request)
+    csrf = (form.get("csrf") or [""])[0]
+    if not csrf_matches(request, csrf):
         raise HTTPException(status_code=400, detail="Invalid CSRF token")
     return form
 
@@ -200,30 +234,77 @@ def current_user_role(request: Request, conn: Any) -> str:
     return str(row["role"])
 
 
+def current_language(request: Request, conn: Any) -> str:
+    """Return the signed-in user's UI language, defaulting to English."""
+    username = str(request.session.get("user") or "")
+    if not username:
+        return "en"
+    language = db.get_user_preferences(conn, username)["language"].strip().lower()
+    if language in SUPPORTED_LANGUAGES:
+        return language
+    return "en"
+
+
+def _preferred_language_text(conn: Any, username: str, active: Settings) -> str:
+    """Default audiobook languages for new watches: user preference, then settings."""
+    stored = ""
+    if username:
+        stored = db.get_user_preferences(conn, username)["audiobook_languages"]
+    tokens = sorted(parse_language_list(stored))
+    if tokens:
+        return ",".join(tokens)
+    return _default_language_text(active)
+
+
+def _counted(count: int, singular: str, plural: str, lang: str) -> str:
+    if count == 1:
+        return translate(singular, lang)
+    return translate(plural, lang, count=count)
+
+
 def _require_admin(request: Request, conn: Any) -> None:
     if current_user_role(request, conn) != "admin":
         raise HTTPException(status_code=403, detail="Admin access required.")
 
 
-def _format_date(value: str | None) -> str:
+_MONTH_ABBR_DE = (
+    "Jan",
+    "Feb",
+    "Mär",
+    "Apr",
+    "Mai",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Okt",
+    "Nov",
+    "Dez",
+)
+
+
+def _format_date(value: str | None, lang: str = "en") -> str:
     if not value:
         return ""
     try:
         parsed = date.fromisoformat(value[:10])
     except ValueError:
         return value
-    return f"{parsed.day} {calendar.month_abbr[parsed.month]} {parsed.year}"
+    month = _MONTH_ABBR_DE[parsed.month - 1] if lang == "de" else calendar.month_abbr[parsed.month]
+    return f"{parsed.day} {month} {parsed.year}"
 
 
-def _format_runtime(minutes: Any) -> str:
+def _format_runtime(minutes: Any, lang: str = "en") -> str:
     if not isinstance(minutes, int) or isinstance(minutes, bool) or minutes <= 0:
         return ""
     hours, mins = divmod(minutes, 60)
     parts: list[str] = []
     if hours:
-        parts.append("1 hr" if hours == 1 else f"{hours} hrs")
+        unit = translate("hr" if hours == 1 else "hrs", lang)
+        parts.append(f"{hours} {unit}")
     if mins:
-        parts.append("1 min" if mins == 1 else f"{mins} mins")
+        unit = translate("min" if mins == 1 else "mins", lang)
+        parts.append(f"{mins} {unit}")
     return " ".join(parts)
 
 
@@ -283,6 +364,7 @@ def _base_context(request: Request, conn: Any, current_user: str) -> dict[str, A
         "is_admin": current_user_role(request, conn) == "admin",
         "flash": request.session.pop("flash", None),
         "meta": _meta_view(db.all_meta(conn)),
+        "lang": current_language(request, conn),
     }
 
 
@@ -303,12 +385,12 @@ def _catalog_params(request: Request) -> dict[str, Any]:
     }
 
 
-def _catalog_title_view(info: ProductInfo) -> dict[str, Any]:
+def _catalog_title_view(info: ProductInfo, lang: str = "en") -> dict[str, Any]:
     release_date = info.release_date
     release_text = ""
     if release_date:
-        prefix = "Preorder · " if info.is_preorder else "Released "
-        release_text = prefix + _format_date(release_date)
+        prefix = translate("Preorder · " if info.is_preorder else "Released ", lang)
+        release_text = prefix + _format_date(release_date, lang)
     title_text = info.title.strip()
     return {
         "asin": info.asin,
@@ -321,13 +403,13 @@ def _catalog_title_view(info: ProductInfo) -> dict[str, Any]:
         "sequence": info.sequence,
         "language": info.language,
         "release_date": release_date,
-        "release_date_display": _format_date(release_date or ""),
+        "release_date_display": _format_date(release_date or "", lang),
         "release_text": release_text,
         "is_preorder": info.is_preorder,
         "cover_url": info.cover_url,
         "cover_letter": title_text[:1].upper() or "?",
         "runtime_length_min": info.runtime_length_min,
-        "runtime_text": _format_runtime(info.runtime_length_min),
+        "runtime_text": _format_runtime(info.runtime_length_min, lang),
         "publisher": info.publisher,
         "description": info.description,
         "audible_url": info.audible_url,
@@ -400,12 +482,17 @@ def _find_follow_watch(
     )
 
 
-def _watch_fields(form: dict[str, str], active: Settings) -> tuple[dict[str, str] | None, str]:
+def _watch_fields(
+    form: dict[str, str],
+    active: Settings,
+    *,
+    default_languages: str | None = None,
+) -> tuple[dict[str, str] | None, str]:
     kind = (form.get("kind") or "").strip().lower()
     name = (form.get("name") or "").strip()
     asin = (form.get("asin") or "").strip().upper()
     region = (form.get("region") or active.audible_region).strip().lower()
-    languages_raw = (form.get("languages") or active.audible_languages).strip()
+    languages_raw = (form.get("languages") or default_languages or active.audible_languages).strip()
     if kind not in _WATCH_KINDS:
         return None, "Choose author, narrator or series."
     if not name or len(name) > 200:
@@ -416,26 +503,34 @@ def _watch_fields(form: dict[str, str], active: Settings) -> tuple[dict[str, str
         return None, "A series watch needs the series ASIN."
     if not _REGION_RE.fullmatch(region):
         return None, "Region must be a short code such as de, uk or us."
-    tokens: list[str] = []
-    for token in languages_raw.split(","):
-        cleaned = token.strip().lower()
-        if not cleaned:
-            continue
-        if len(cleaned) > 30 or not _LANGUAGE_TOKEN_RE.fullmatch(cleaned):
-            return None, "Languages must be comma-separated words such as german,english."
-        tokens.append(cleaned)
-    if not tokens:
-        return None, "Enter at least one language."
+    tokens, error = _parse_language_tokens([languages_raw])
+    if tokens is None:
+        return None, error
     return (
         {
             "kind": kind,
             "name": name,
             "asin": asin,
             "region": region,
-            "languages": ",".join(sorted(set(tokens))),
+            "languages": ",".join(tokens),
         },
         "",
     )
+
+
+def _parse_language_tokens(raw_values: list[str]) -> tuple[list[str] | None, str]:
+    tokens: list[str] = []
+    for raw in raw_values:
+        for token in raw.split(","):
+            cleaned = token.strip().lower()
+            if not cleaned:
+                continue
+            if len(cleaned) > 30 or not _LANGUAGE_TOKEN_RE.fullmatch(cleaned):
+                return None, "Languages must be comma-separated words such as german,english."
+            tokens.append(cleaned)
+    if not tokens:
+        return None, "Enter at least one language."
+    return sorted(set(tokens)), ""
 
 
 def default_abs_factory(settings: Settings) -> AbsClient | None:
@@ -772,22 +867,22 @@ def _as_seconds(value: Any) -> float:
         return 0.0
 
 
-def _format_listen_time(seconds: float) -> str:
+def _format_listen_time(seconds: float, lang: str = "en") -> str:
     seconds = max(0.0, float(seconds))
     if seconds <= 0:
-        return "0 min"
+        return translate("0 min", lang)
     total_minutes = int(seconds // 60)
     if total_minutes <= 0:
-        return "<1 min"
+        return translate("<1 min", lang)
     hours, minutes = divmod(total_minutes, 60)
     if hours and minutes:
-        return f"{hours} h {minutes:02d} min"
+        return translate("{hours} h {minutes:02d} min", lang, hours=hours, minutes=minutes)
     if hours:
-        return f"{hours} h"
-    return f"{minutes} min"
+        return translate("{hours} h", lang, hours=hours)
+    return translate("{minutes} min", lang, minutes=minutes)
 
 
-def _history_row_view(session: dict[str, Any]) -> dict[str, Any]:
+def _history_row_view(session: dict[str, Any], lang: str = "en") -> dict[str, Any]:
     title = _session_title(session)
     meta = _session_metadata(session)
     library_id = str(session.get("libraryItemId") or "").strip()
@@ -801,9 +896,11 @@ def _history_row_view(session: dict[str, Any]) -> dict[str, Any]:
     time_seconds = _as_seconds(session.get("timeListening"))
     start_seconds = _as_seconds(session.get("startTime"))
     if start_seconds > 0:
-        progress_text = f"starts at {_format_listen_time(start_seconds)}"
+        progress_text = translate(
+            "starts at {time}", lang, time=_format_listen_time(start_seconds, lang)
+        )
     else:
-        progress_text = "from the start"
+        progress_text = translate("from the start", lang)
     series_text = ""
     series = _session_series(session)
     if series:
@@ -815,7 +912,7 @@ def _history_row_view(session: dict[str, Any]) -> dict[str, Any]:
         "author_text": _session_author_text(session),
         "series_text": series_text,
         "date_text": date_text,
-        "time_text": _format_listen_time(time_seconds),
+        "time_text": _format_listen_time(time_seconds, lang),
         "progress_text": progress_text,
         "cover_letter": title[:1].upper() or "?",
         "has_cover": has_cover,
@@ -868,23 +965,22 @@ def _sort_history_groups(groups: list[dict[str, Any]], sort_key: str) -> list[di
     return sorted(groups, key=lambda group: group["last_stamp"], reverse=sort_key != "oldest")
 
 
-def _history_group_row_view(group: dict[str, Any]) -> dict[str, Any]:
-    row = _history_row_view(group["last"])
+def _history_group_row_view(group: dict[str, Any], lang: str = "en") -> dict[str, Any]:
+    row = _history_row_view(group["last"], lang)
     row["sessions_count"] = len(group["sessions"])
-    row["total_time_text"] = _format_listen_time(group["total_seconds"])
+    row["total_time_text"] = _format_listen_time(group["total_seconds"], lang)
     asin = str(row.get("asin") or "").strip().upper()
     row["url"] = f"/titles/{asin}" if _ASIN_RE.fullmatch(asin) else ""
     return row
 
 
-def _history_summary(sessions: list[dict[str, Any]]) -> str:
+def _history_summary(sessions: list[dict[str, Any]], lang: str = "en") -> str:
     total_seconds = sum(_as_seconds(session.get("timeListening")) for session in sessions)
     titles = {_history_title_key(session) for session in sessions}
-    return (
-        f"{_pluralize(len(sessions), 'session')} · "
-        f"{_format_listen_time(total_seconds)} listened · "
-        f"{_pluralize(len(titles), 'different title')}"
-    )
+    sessions_text = _counted(len(sessions), "1 session", "{count} sessions", lang)
+    titles_text = _counted(len(titles), "1 different title", "{count} different titles", lang)
+    listened = translate("{time} listened", lang, time=_format_listen_time(total_seconds, lang))
+    return f"{sessions_text} · {listened} · {titles_text}"
 
 
 def _match_score(query: str, text: str) -> int:
@@ -911,7 +1007,10 @@ def _match_score(query: str, text: str) -> int:
 
 
 def _discover_results(
-    query: str, found: list[ProductInfo], watch_views: list[dict[str, Any]]
+    query: str,
+    found: list[ProductInfo],
+    watch_views: list[dict[str, Any]],
+    lang: str = "en",
 ) -> list[dict[str, Any]]:
     """One mixed, best-match sorted list of titles, authors, narrators and series."""
     items: list[dict[str, Any]] = []
@@ -936,7 +1035,7 @@ def _discover_results(
         title_score = max(title_score, int(0.7 * _match_score(query, " ".join(info.narrators))))
         if title_score > 0:
             title_score += max(0, 20 - rank)
-        view = _catalog_title_view(info)
+        view = _catalog_title_view(info, lang)
         items.append(
             {
                 "kind": "title",
@@ -985,7 +1084,7 @@ def _discover_results(
                     "order": entry["best_rank"],
                     "name": entry["name"],
                     "name_url": url,
-                    "kind_label": label,
+                    "kind_label": translate(label, lang),
                     "watch": watch,
                     "asin": key if kind == "series" else "",
                 }
@@ -1010,6 +1109,21 @@ def create_app(
         )
     templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
     static_dir = Path(__file__).parent / "static"
+
+    @pass_context
+    def _template_translate(
+        context: Any, message: str, params: Any = None, **kwargs: Any
+    ) -> Markup:
+        language = str(context.get("lang") or "en")
+        values = dict(params or {})
+        values.update(kwargs)
+        safe_values = {
+            key: value if isinstance(value, (int, float)) else escape(str(value))
+            for key, value in values.items()
+        }
+        return Markup(translate(message, language, **safe_values))
+
+    templates.env.globals["t"] = _template_translate
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> Any:
@@ -1156,14 +1270,15 @@ def create_app(
             active = db.effective_settings(conn, settings)
             rows = db.list_titles(conn, "new")
             context = _base_context(request, conn, current_user)
+            lang = str(context["lang"])
             context["titles"] = [
-                _title_view(row, current_user, active.abs_base_url) for row in rows
+                _title_view(row, current_user, active.abs_base_url, lang) for row in rows
             ]
         finally:
             conn.close()
         audible = catalog.new_on_audible(active, **_catalog_params(request))
         context["audible_available"] = audible is not None
-        context["audible_titles"] = [_catalog_title_view(info) for info in (audible or [])]
+        context["audible_titles"] = [_catalog_title_view(info, lang) for info in (audible or [])]
         return templates.TemplateResponse(request=request, name="index.html", context=context)
 
     @app.get("/titles/{asin}", response_class=HTMLResponse)
@@ -1176,10 +1291,11 @@ def create_app(
             row = db.get_title(conn, asin_key)
             active = db.effective_settings(conn, settings)
             context = _base_context(request, conn, current_user)
+            lang = str(context["lang"])
             if row is not None:
                 context.update(
                     {
-                        "title": _title_view(row, current_user, active.abs_base_url),
+                        "title": _title_view(row, current_user, active.abs_base_url, lang),
                         "next_path": request.url.path,
                     }
                 )
@@ -1191,7 +1307,7 @@ def create_app(
                 raise HTTPException(status_code=404, detail="Title not found")
             context.update(
                 {
-                    "title": _catalog_title_view(info),
+                    "title": _catalog_title_view(info, lang),
                     "next_path": request.url.path,
                 }
             )
@@ -1203,8 +1319,9 @@ def create_app(
         conn = db.connect(settings.database_path)
         try:
             active = db.effective_settings(conn, settings)
-            watches = [_watch_view(watch) for watch in db.list_watches(conn)]
             context = _base_context(request, conn, current_user)
+            lang = str(context["lang"])
+            watches = [_watch_view(watch, lang) for watch in db.list_watches(conn)]
             groups = []
             for kind, label in (
                 ("author", "Authors"),
@@ -1213,24 +1330,32 @@ def create_app(
             ):
                 members = [watch for watch in watches if watch["kind"] == kind]
                 if members:
-                    groups.append({"kind": kind, "label": label, "watches": members})
+                    groups.append(
+                        {
+                            "kind": kind,
+                            "label": translate_plural(label, lang, len(members)),
+                            "watches": members,
+                        }
+                    )
             counts = {
                 kind: sum(1 for watch in watches if watch["kind"] == kind)
                 for kind in ("author", "narrator", "series")
             }
+            watch_counts = translate(
+                "Following {authors}, {narrators}, {series}",
+                lang,
+                authors=_counted(counts["author"], "1 author", "{count} authors", lang),
+                narrators=_counted(counts["narrator"], "1 narrator", "{count} narrators", lang),
+                series=_counted(counts["series"], "1 series", "{count} series", lang),
+            )
             context.update(
                 {
                     "watches": watches,
                     "watch_groups": groups,
-                    "watch_counts": (
-                        "Following "
-                        f"{_pluralize(counts['author'], 'author')}, "
-                        f"{_pluralize(counts['narrator'], 'narrator')}, "
-                        f"{_pluralize(counts['series'], 'series')}"
-                    ),
+                    "watch_counts": watch_counts,
                     "next_path": request.url.path,
                     "default_region": active.audible_region,
-                    "default_languages": _default_language_text(active),
+                    "default_languages": _preferred_language_text(conn, current_user, active),
                 }
             )
         finally:
@@ -1255,9 +1380,12 @@ def create_app(
             ]
             watches = db.list_watches(conn)
             watch = _find_follow_watch(watches, kind="author", name=name)
-            watch_view = _watch_view(watch) if watch is not None else None
-            local_views = [_title_view(row, current_user, active.abs_base_url) for row in matches]
             context = _base_context(request, conn, current_user)
+            lang = str(context["lang"])
+            watch_view = _watch_view(watch, lang) if watch is not None else None
+            local_views = [
+                _title_view(row, current_user, active.abs_base_url, lang) for row in matches
+            ]
             follow_next = "/authors/" + quote(name, safe="")
             context.update(
                 {
@@ -1271,7 +1399,7 @@ def create_app(
                     "follow_next": follow_next,
                     "next_path": follow_next,
                     "default_region": active.audible_region,
-                    "default_languages": _default_language_text(active),
+                    "default_languages": _preferred_language_text(conn, current_user, active),
                 }
             )
         finally:
@@ -1279,7 +1407,7 @@ def create_app(
         live = catalog.author_titles(active, name, **_catalog_params(request))
         context["catalog_unavailable"] = live is None
         context["titles"] = _merge_title_views(
-            local_views, [_catalog_title_view(info) for info in (live or [])]
+            local_views, [_catalog_title_view(info, lang) for info in (live or [])]
         )
         _sort_views_by_release(context["titles"])
         return templates.TemplateResponse(request=request, name="author.html", context=context)
@@ -1302,9 +1430,12 @@ def create_app(
             ]
             watches = db.list_watches(conn)
             watch = _find_follow_watch(watches, kind="narrator", name=name)
-            watch_view = _watch_view(watch) if watch is not None else None
-            local_views = [_title_view(row, current_user, active.abs_base_url) for row in matches]
             context = _base_context(request, conn, current_user)
+            lang = str(context["lang"])
+            watch_view = _watch_view(watch, lang) if watch is not None else None
+            local_views = [
+                _title_view(row, current_user, active.abs_base_url, lang) for row in matches
+            ]
             follow_next = "/narrators/" + quote(name, safe="")
             context.update(
                 {
@@ -1318,7 +1449,7 @@ def create_app(
                     "follow_next": follow_next,
                     "next_path": follow_next,
                     "default_region": active.audible_region,
-                    "default_languages": _default_language_text(active),
+                    "default_languages": _preferred_language_text(conn, current_user, active),
                 }
             )
         finally:
@@ -1326,7 +1457,7 @@ def create_app(
         live = catalog.narrator_titles(active, name, **_catalog_params(request))
         context["catalog_unavailable"] = live is None
         context["titles"] = _merge_title_views(
-            local_views, [_catalog_title_view(info) for info in (live or [])]
+            local_views, [_catalog_title_view(info, lang) for info in (live or [])]
         )
         _sort_views_by_release(context["titles"])
         return templates.TemplateResponse(request=request, name="narrator.html", context=context)
@@ -1350,12 +1481,15 @@ def create_app(
             watch_name = str(watch["name"]) if watch is not None else ""
             series_name = query_name or watch_name or local_name or series_key
             search_name = query_name or watch_name or local_name
-            local_views = [_title_view(row, current_user, active.abs_base_url) for row in rows]
-            watch_view = _watch_view(watch) if watch is not None else None
+            context = _base_context(request, conn, current_user)
+            lang = str(context["lang"])
+            local_views = [
+                _title_view(row, current_user, active.abs_base_url, lang) for row in rows
+            ]
+            watch_view = _watch_view(watch, lang) if watch is not None else None
             follow_next = request.url.path
             if query_name:
                 follow_next += "?name=" + quote(query_name, safe="")
-            context = _base_context(request, conn, current_user)
             context.update(
                 {
                     "series_name": series_name,
@@ -1369,7 +1503,7 @@ def create_app(
                     "follow_next": follow_next,
                     "next_path": follow_next,
                     "default_region": active.audible_region,
-                    "default_languages": _default_language_text(active),
+                    "default_languages": _preferred_language_text(conn, current_user, active),
                 }
             )
         finally:
@@ -1382,7 +1516,7 @@ def create_app(
             )
         context["catalog_unavailable"] = attempted and live is None
         merged = _merge_title_views(
-            local_views, [_catalog_title_view(info) for info in (live or [])]
+            local_views, [_catalog_title_view(info, lang) for info in (live or [])]
         )
         merged.sort(
             key=lambda view: (
@@ -1400,8 +1534,10 @@ def create_app(
         conn = db.connect(settings.database_path)
         try:
             active = db.effective_settings(conn, settings)
-            watch_views = [_watch_view(watch) for watch in db.list_watches(conn)]
             context = _base_context(request, conn, current_user)
+            lang = str(context["lang"])
+            watch_views = [_watch_view(watch, lang) for watch in db.list_watches(conn)]
+            default_languages = _preferred_language_text(conn, current_user, active)
         finally:
             conn.close()
         next_path = "/discover" + (f"?q={quote(query, safe='')}" if query else "")
@@ -1410,7 +1546,7 @@ def create_app(
                 "q": query,
                 "next_path": next_path,
                 "default_region": active.audible_region,
-                "default_languages": _default_language_text(active),
+                "default_languages": default_languages,
                 "authors": [],
                 "narrators": [],
                 "series": [],
@@ -1429,7 +1565,7 @@ def create_app(
             return templates.TemplateResponse(
                 request=request, name="discover.html", context=context
             )
-        results = _discover_results(query, found, watch_views)
+        results = _discover_results(query, found, watch_views, lang)
         context["results"] = results
         context["title_count"] = sum(1 for item in results if item["kind"] == "title")
         context["entity_count"] = len(results) - int(context["title_count"])
@@ -1443,20 +1579,22 @@ def create_app(
         conn = db.connect(settings.database_path)
         try:
             active = db.effective_settings(conn, settings)
+            context = _base_context(request, conn, current_user)
+            lang = str(context["lang"])
             shelves: list[dict[str, Any]] = []
             for key, label in LIST_SHELVES:
                 rows = db.list_titles(conn, key)
                 shelves.append(
                     {
                         "key": key,
-                        "label": label,
+                        "label": translate(label, lang),
                         "count": len(rows),
                         "titles": [
-                            _title_view(row, current_user, active.abs_base_url) for row in rows
+                            _title_view(row, current_user, active.abs_base_url, lang)
+                            for row in rows
                         ],
                     }
                 )
-            context = _base_context(request, conn, current_user)
             context["shelves"] = shelves
         finally:
             conn.close()
@@ -1474,8 +1612,10 @@ def create_app(
         conn = db.connect(settings.database_path)
         try:
             active = db.effective_settings(conn, settings)
+            lang = current_language(request, conn)
             views = [
-                _title_view(row, current_user, active.abs_base_url) for row in db.list_titles(conn)
+                _title_view(row, current_user, active.abs_base_url, lang)
+                for row in db.list_titles(conn)
             ]
             if query:
                 needle = query.casefold()
@@ -1490,7 +1630,7 @@ def create_app(
                 else:
                     local_asins = {str(view["asin"]) for view in views}
                     catalog_views = [
-                        _catalog_title_view(info)
+                        _catalog_title_view(info, lang)
                         for info in found
                         if str(info.asin) not in local_asins
                     ]
@@ -1505,7 +1645,10 @@ def create_app(
                 {
                     "q": query,
                     "sort": selected_sort,
-                    "sorts": [{"value": key, "label": label} for key, label in SEARCH_SORTS],
+                    "sorts": [
+                        {"value": key, "label": translate(label, lang)}
+                        for key, label in SEARCH_SORTS
+                    ],
                     "titles": views,
                     "catalog_titles": catalog_views,
                     "catalog_unavailable": catalog_unavailable,
@@ -1647,6 +1790,68 @@ def create_app(
             conn.close()
         return templates.TemplateResponse(request=request, name="settings.html", context=context)
 
+    @app.get("/preferences", response_class=HTMLResponse)
+    def preferences_page(request: Request) -> HTMLResponse:
+        current_user = str(request.session.get("user") or "")
+        conn = db.connect(settings.database_path)
+        try:
+            active = db.effective_settings(conn, settings)
+            context = _base_context(request, conn, current_user)
+            lang = str(context["lang"])
+            preferences = db.get_user_preferences(conn, current_user)
+            stored_language = preferences["language"].strip().lower()
+            selected_language = stored_language if stored_language in SUPPORTED_LANGUAGES else "en"
+            stored_languages = preferences["audiobook_languages"] or _default_language_text(active)
+            selected = set(parse_language_list(stored_languages))
+            options = [
+                {"code": code, "label": translate(label, lang)}
+                for code, label in AUDIOBOOK_LANGUAGE_OPTIONS
+            ]
+            known = {code for code, _ in AUDIOBOOK_LANGUAGE_OPTIONS}
+            for code in sorted(selected - known):
+                options.append({"code": code, "label": code})
+            context.update(
+                {
+                    "app_languages": [
+                        {"code": code, "label": label} for code, label in APP_LANGUAGE_OPTIONS
+                    ],
+                    "selected_language": selected_language,
+                    "language_options": options,
+                    "selected_languages": selected,
+                }
+            )
+        finally:
+            conn.close()
+        return templates.TemplateResponse(request=request, name="preferences.html", context=context)
+
+    @app.post("/preferences")
+    async def preferences_save(request: Request) -> RedirectResponse:
+        form = await _read_form_values_and_csrf(request)
+        current_user = str(request.session.get("user") or "")
+        language_raw = ((form.get("language") or [""])[0] or "").strip().lower()
+        conn = db.connect(settings.database_path)
+        try:
+            if db.get_user(conn, current_user) is None:
+                db.upsert_login(conn, current_user, db.utc_now_iso())
+            language = language_raw or current_language(request, conn)
+            if language not in SUPPORTED_LANGUAGES:
+                _flash(request, "Choose English or Deutsch.", "warning")
+                return RedirectResponse("/preferences", status_code=303)
+            tokens, error = _parse_language_tokens(form.get("languages") or [])
+            if tokens is None:
+                _flash(request, error, "warning")
+                return RedirectResponse("/preferences", status_code=303)
+            db.set_user_preferences(
+                conn,
+                current_user,
+                language=language,
+                audiobook_languages=",".join(tokens),
+            )
+        finally:
+            conn.close()
+        _flash(request, "Preferences saved.")
+        return RedirectResponse("/preferences", status_code=303)
+
     @app.post("/settings/users/{username}/role")
     async def settings_user_role(request: Request, username: str) -> RedirectResponse:
         form = await _read_form_and_csrf(request)
@@ -1784,7 +1989,7 @@ def create_app(
                 "This is a test notification from your audiobook watchlist.",
             )
         except NotifyError as exc:
-            _flash(request, f"Push test failed: {exc}", "error")
+            _flash(request, "Push test failed: {error}", "error", error=str(exc))
         else:
             _flash(request, "Test push sent.")
         return RedirectResponse(target, status_code=303)
@@ -1836,9 +2041,19 @@ def create_app(
         if result.status == "reserved":
             _flash(request, "Title reserved for you.")
         elif result.status == "conflict":
-            _flash(request, f"Already reserved by {result.reserved_by}.", "warning")
+            _flash(
+                request,
+                "Already reserved by {user}.",
+                "warning",
+                user=result.reserved_by,
+            )
         else:
-            _flash(request, f"Title cannot be reserved (state: {result.status}).", "warning")
+            _flash(
+                request,
+                "Title cannot be reserved (state: {state}).",
+                "warning",
+                state=result.status,
+            )
         return _redirect_back(form)
 
     @app.post("/titles/{asin}/release")
@@ -1901,7 +2116,12 @@ def create_app(
         conn = db.connect(settings.database_path)
         try:
             active = db.effective_settings(conn, settings)
-            fields, error = _watch_fields(form, active)
+            username = str(request.session.get("user") or "")
+            fields, error = _watch_fields(
+                form,
+                active,
+                default_languages=_preferred_language_text(conn, username, active),
+            )
             if fields is None:
                 _flash(request, error, "warning")
                 return RedirectResponse(target, status_code=303)
@@ -1968,7 +2188,12 @@ def create_app(
                 _flash(request, "Watch not found.", "warning")
                 return RedirectResponse("/watched", status_code=303)
             active = db.effective_settings(conn, settings)
-            fields, error = _watch_fields(form, active)
+            username = str(request.session.get("user") or "")
+            fields, error = _watch_fields(
+                form,
+                active,
+                default_languages=_preferred_language_text(conn, username, active),
+            )
             if fields is None:
                 _flash(request, error, "warning")
                 return RedirectResponse(f"/watches/{watch_id}/edit", status_code=303)
@@ -2052,6 +2277,7 @@ def create_app(
         try:
             active = db.effective_settings(conn, settings)
             context = _base_context(request, conn, current_user)
+            lang = str(context["lang"])
             abs_user, reason = resolve_abs_user(conn, active, request)
         finally:
             conn.close()
@@ -2063,9 +2289,15 @@ def create_app(
                 "type_key": type_key,
                 "device_key": device_key,
                 "sort_key": sort_key,
-                "range_options": [{"value": v, "label": label} for v, label in HISTORY_RANGES],
-                "type_options": [{"value": v, "label": label} for v, label in HISTORY_TYPES],
-                "sort_options": [{"value": v, "label": label} for v, label in HISTORY_SORTS],
+                "range_options": [
+                    {"value": v, "label": translate(label, lang)} for v, label in HISTORY_RANGES
+                ],
+                "type_options": [
+                    {"value": v, "label": translate(label, lang)} for v, label in HISTORY_TYPES
+                ],
+                "sort_options": [
+                    {"value": v, "label": translate(label, lang)} for v, label in HISTORY_SORTS
+                ],
                 "device_options": [],
                 "rows": [],
                 "summary": "",
@@ -2108,7 +2340,8 @@ def create_app(
         page_number = min(page_number, total_pages)
         start = (page_number - 1) * HISTORY_PAGE_SIZE
         rows = [
-            _history_group_row_view(group) for group in ordered[start : start + HISTORY_PAGE_SIZE]
+            _history_group_row_view(group, lang)
+            for group in ordered[start : start + HISTORY_PAGE_SIZE]
         ]
         query_params = {
             "q": query,
@@ -2126,7 +2359,7 @@ def create_app(
                 "history_state": "ok",
                 "device_options": device_options,
                 "rows": rows,
-                "summary": _history_summary(filtered),
+                "summary": _history_summary(filtered, lang),
                 "page": page_number,
                 "total_pages": total_pages,
                 "prev_url": page_url(page_number - 1) if page_number > 1 else "",
@@ -2164,6 +2397,7 @@ def create_app(
         try:
             active = db.effective_settings(conn, settings)
             context = _base_context(request, conn, current_user)
+            lang = str(context["lang"])
             abs_user, reason = resolve_abs_user(conn, active, request)
         finally:
             conn.close()
@@ -2187,9 +2421,15 @@ def create_app(
                 "type_key": type_key,
                 "device_key": device_key,
                 "sort_key": sort_key,
-                "range_options": [{"value": v, "label": label} for v, label in HISTORY_RANGES],
-                "type_options": [{"value": v, "label": label} for v, label in HISTORY_TYPES],
-                "sort_options": [{"value": v, "label": label} for v, label in HISTORY_SORTS],
+                "range_options": [
+                    {"value": v, "label": translate(label, lang)} for v, label in HISTORY_RANGES
+                ],
+                "type_options": [
+                    {"value": v, "label": translate(label, lang)} for v, label in HISTORY_TYPES
+                ],
+                "sort_options": [
+                    {"value": v, "label": translate(label, lang)} for v, label in HISTORY_SORTS
+                ],
                 "device_options": [],
                 "rows": [],
                 "summary": "",
@@ -2301,7 +2541,7 @@ def _sort_title_views(views: list[dict[str, Any]], sort: str) -> None:
         views.sort(key=lambda v: (v["release_date"] or "", v["title"].casefold()), reverse=True)
 
 
-def _title_view(row: Any, current_user: str, abs_base_url: str) -> dict[str, Any]:
+def _title_view(row: Any, current_user: str, abs_base_url: str, lang: str = "en") -> dict[str, Any]:
     authors = _json_list(row["authors"])
     narrators = _json_list(row["narrators"])
     state = str(row["state"])
@@ -2312,8 +2552,8 @@ def _title_view(row: Any, current_user: str, abs_base_url: str) -> dict[str, Any
     is_preorder = bool(row["is_preorder"])
     release_text = ""
     if release_date:
-        prefix = "Preorder · " if is_preorder else "Releases "
-        release_text = prefix + _format_date(str(release_date))
+        prefix = translate("Preorder · " if is_preorder else "Releases ", lang)
+        release_text = prefix + _format_date(str(release_date), lang)
     title_text = str(row["title"] or "")
     return {
         "asin": row["asin"],
@@ -2326,18 +2566,18 @@ def _title_view(row: Any, current_user: str, abs_base_url: str) -> dict[str, Any
         "sequence": row["sequence"],
         "language": row["language"],
         "release_date": release_date,
-        "release_date_display": _format_date(str(release_date) if release_date else ""),
+        "release_date_display": _format_date(str(release_date) if release_date else "", lang),
         "release_text": release_text,
         "is_preorder": is_preorder,
         "cover_url": row["cover_url"],
         "cover_letter": title_text.strip()[:1].upper() or "?",
         "runtime_length_min": row["runtime_length_min"],
-        "runtime_text": _format_runtime(row["runtime_length_min"]),
+        "runtime_text": _format_runtime(row["runtime_length_min"], lang),
         "publisher": row["publisher"],
         "description": row["description"],
         "audible_url": row["audible_url"],
         "state": state,
-        "state_label": STATE_LABELS.get(state, state),
+        "state_label": translate(STATE_LABELS.get(state, state), lang),
         "reserved_by": row["reserved_by"],
         "bought_by": row["bought_by"],
         "ignored_by": row["ignored_by"],
@@ -2350,7 +2590,7 @@ def _title_view(row: Any, current_user: str, abs_base_url: str) -> dict[str, Any
     }
 
 
-def _watch_view(row: Any) -> dict[str, Any]:
+def _watch_view(row: Any, lang: str = "en") -> dict[str, Any]:
     languages = sorted(parse_language_list(str(row["languages"])))
     kind = str(row["kind"])
     name = str(row["name"])
@@ -2367,7 +2607,7 @@ def _watch_view(row: Any) -> dict[str, Any]:
         "id": row["id"],
         "edit_url": f"/watches/{row['id']}/edit",
         "kind": kind,
-        "kind_label": kind_labels.get(kind, kind.title()),
+        "kind_label": translate(kind_labels.get(kind, kind.title()), lang),
         "name": name,
         "name_url": name_url,
         "asin": row["asin"],

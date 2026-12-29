@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="{{ lang|default('en') }}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -19,51 +19,53 @@
 <header class="site-header">
   <div class="header-top">
     <div class="header-inner">
-      <a class="brand" href="/" aria-label="Audiobook Watchlist – home" title="Audiobook Watchlist">
+      <a class="brand" href="/" aria-label="{{ t('Audiobook Watchlist – home') }}" title="Audiobook Watchlist">
         <img class="brand-mark" src="/static/icons/icon-192.png" alt="" width="36" height="36">
       </a>
 
       <form class="search-form search-inline" method="get" action="/search" role="search">
-        <label class="visually-hidden" for="header-search">Search titles</label>
-        <input id="header-search" type="search" name="q" value="{{ q|default('') }}" placeholder="Search titles" autocomplete="off" spellcheck="false">
-        <button type="submit" class="button secondary">Search</button>
+        <label class="visually-hidden" for="header-search">{{ t('Search titles') }}</label>
+        <input id="header-search" type="search" name="q" value="{{ q|default('') }}" placeholder="{{ t('Search titles') }}" autocomplete="off" spellcheck="false">
+        <button type="submit" class="button secondary">{{ t('Search') }}</button>
       </form>
 
       {% if user %}
       <div class="header-account">
         <span class="user-name">{{ user }}</span>
-        {% if is_admin %}<a class="header-link" href="/settings"{% if request.url.path == '/settings' %} aria-current="page"{% endif %}>Settings</a>{% endif %}
+        <a class="header-link" href="/preferences"{% if request.url.path == '/preferences' %} aria-current="page"{% endif %}>{{ t('Preferences') }}</a>
+        {% if is_admin %}<a class="header-link" href="/settings"{% if request.url.path == '/settings' %} aria-current="page"{% endif %}>{{ t('Settings') }}</a>{% endif %}
         <form method="post" action="/auth/logout">
           <input type="hidden" name="csrf" value="{{ csrf }}">
-          <button type="submit" class="link-button">Log out</button>
+          <button type="submit" class="link-button">{{ t('Log out') }}</button>
         </form>
       </div>
       {% endif %}
 
       <div class="header-tools">
         <details class="menu search-menu">
-          <summary class="icon-button" aria-label="Search" title="Search">
+          <summary class="icon-button" aria-label="{{ t('Search') }}" title="{{ t('Search') }}">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><line x1="16.5" y1="16.5" x2="21" y2="21"></line></svg>
           </summary>
           <div class="menu-panel search-panel">
             <form class="search-form" method="get" action="/search" role="search">
-              <label class="visually-hidden" for="header-search-mobile">Search titles</label>
-              <input id="header-search-mobile" type="search" name="q" value="{{ q|default('') }}" placeholder="Search titles" autocomplete="off" spellcheck="false">
-              <button type="submit" class="button primary">Search</button>
+              <label class="visually-hidden" for="header-search-mobile">{{ t('Search titles') }}</label>
+              <input id="header-search-mobile" type="search" name="q" value="{{ q|default('') }}" placeholder="{{ t('Search titles') }}" autocomplete="off" spellcheck="false">
+              <button type="submit" class="button primary">{{ t('Search') }}</button>
             </form>
           </div>
         </details>
         {% if user %}
         <details class="menu account-menu">
-          <summary class="icon-button" aria-label="Menu" title="Menu">
+          <summary class="icon-button" aria-label="{{ t('Menu') }}" title="{{ t('Menu') }}">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"></line><line x1="4" y1="12" x2="20" y2="12"></line><line x1="4" y1="17" x2="20" y2="17"></line></svg>
           </summary>
           <div class="menu-panel account-panel">
             <p class="menu-user">{{ user }}</p>
-            {% if is_admin %}<a class="menu-item" href="/settings"{% if request.url.path == '/settings' %} aria-current="page"{% endif %}>Settings</a>{% endif %}
+            <a class="menu-item" href="/preferences"{% if request.url.path == '/preferences' %} aria-current="page"{% endif %}>{{ t('Preferences') }}</a>
+            {% if is_admin %}<a class="menu-item" href="/settings"{% if request.url.path == '/settings' %} aria-current="page"{% endif %}>{{ t('Settings') }}</a>{% endif %}
             <form method="post" action="/auth/logout">
               <input type="hidden" name="csrf" value="{{ csrf }}">
-              <button type="submit" class="menu-item menu-button">Log out</button>
+              <button type="submit" class="menu-item menu-button">{{ t('Log out') }}</button>
             </form>
           </div>
         </details>
@@ -71,33 +73,33 @@
       </div>
     </div>
   </div>
-  <nav class="site-nav" aria-label="Main navigation">
+  <nav class="site-nav" aria-label="{{ t('Main navigation') }}">
     <div class="site-nav-inner">
-      <a href="/" {% if request.url.path == '/' %}aria-current="page"{% endif %}>New</a>
-      <a href="/discover" {% if request.url.path == '/discover' %}aria-current="page"{% endif %}>Discover</a>
-      <a href="/watched" {% if request.url.path == '/watched' %}aria-current="page"{% endif %}>Watched</a>
-      <a href="/history" {% if request.url.path == '/history' %}aria-current="page"{% endif %}>Listening</a>
-      <a href="/lists" {% if request.url.path == '/lists' %}aria-current="page"{% endif %}>Lists</a>
+      <a href="/" {% if request.url.path == '/' %}aria-current="page"{% endif %}>{{ t('New') }}</a>
+      <a href="/discover" {% if request.url.path == '/discover' %}aria-current="page"{% endif %}>{{ t('Discover') }}</a>
+      <a href="/watched" {% if request.url.path == '/watched' %}aria-current="page"{% endif %}>{{ t('Watched') }}</a>
+      <a href="/history" {% if request.url.path == '/history' %}aria-current="page"{% endif %}>{{ t('Listening') }}</a>
+      <a href="/lists" {% if request.url.path == '/lists' %}aria-current="page"{% endif %}>{{ t('Lists') }}</a>
     </div>
   </nav>
 </header>
 <main id="main">
   {% if flash %}
-  <p class="flash {{ flash.level }}" role="status">{{ flash.message }}</p>
+  <p class="flash {{ flash.level }}" role="status">{{ t(flash.message, flash.params) }}</p>
   {% endif %}
   {% block content %}{% endblock %}
 </main>
 <footer class="site-footer">
   {% if meta.last_scan_at %}
-  <span>Last scan: {{ meta.last_scan_at }}</span>
+  <span>{{ t('Last scan: {value}', value=meta.last_scan_at) }}</span>
   {% else %}
-  <span>No completed scan yet.</span>
+  <span>{{ t('No completed scan yet.') }}</span>
   {% endif %}
-  {% if meta.last_digest_at %}<span>Last digest: {{ meta.last_digest_at }}</span>{% endif %}
-  {% if meta.last_push_at %}<span>Last push: {{ meta.last_push_at }}</span>{% endif %}
-  {% if meta.last_scan_error %}<span class="error">Scan error: {{ meta.last_scan_error }}</span>{% endif %}
-  {% if meta.last_mail_error %}<span class="error">Mail error: {{ meta.last_mail_error }}</span>{% endif %}
-  {% if meta.last_push_error %}<span class="error">Push error: {{ meta.last_push_error }}</span>{% endif %}
+  {% if meta.last_digest_at %}<span>{{ t('Last digest: {value}', value=meta.last_digest_at) }}</span>{% endif %}
+  {% if meta.last_push_at %}<span>{{ t('Last push: {value}', value=meta.last_push_at) }}</span>{% endif %}
+  {% if meta.last_scan_error %}<span class="error">{{ t('Scan error: {error}', error=meta.last_scan_error) }}</span>{% endif %}
+  {% if meta.last_mail_error %}<span class="error">{{ t('Mail error: {error}', error=meta.last_mail_error) }}</span>{% endif %}
+  {% if meta.last_push_error %}<span class="error">{{ t('Push error: {error}', error=meta.last_push_error) }}</span>{% endif %}
 </footer>
 <script src="/static/pwa.js" defer></script>
 <script src="/static/menu.js" defer></script>

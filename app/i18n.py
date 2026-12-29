@@ -1,0 +1,433 @@
+"""Small, dependency-free UI translations keyed by the English source string.
+
+English is the default and the source language: every key in ``TRANSLATIONS`` is
+the exact English text shown in the UI, and the value is its German rendering.
+To add another language, create another ``dict[str, str]`` with the same English
+keys and register it in ``TRANSLATIONS_BY_LANGUAGE``.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+SUPPORTED_LANGUAGES = ("en", "de")
+
+TRANSLATIONS: dict[str, str] = {
+    "Audiobook Watchlist – home": "Audiobook Watchlist – Startseite",
+    "Search titles": "Titel suchen",
+    "Search": "Suche",
+    "Settings": "Einstellungen",
+    "Preferences": "Präferenzen",
+    "Log out": "Abmelden",
+    "Menu": "Menü",
+    "Main navigation": "Hauptnavigation",
+    "New": "Neu",
+    "Discover": "Entdecken",
+    "Watched": "Überwacht",
+    "Listening": "Hörverlauf",
+    "Lists": "Listen",
+    "Last scan: {value}": "Letzter Scan: {value}",
+    "No completed scan yet.": "Noch kein Scan abgeschlossen.",
+    "Last digest: {value}": "Letzte Sammelmail: {value}",
+    "Last push: {value}": "Letzter Push: {value}",
+    "Scan error: {error}": "Scan-Fehler: {error}",
+    "Mail error: {error}": "Mail-Fehler: {error}",
+    "Push error: {error}": "Push-Fehler: {error}",
+    # Home / New
+    "Newly found releases and preorders.": "Neu gefundene Erscheinungen und Vorbestellungen.",
+    "No new titles right now. Add an author, narrator or series watch on the": (
+        "Gerade keine neuen Titel. Lege auf der Seite"
+    ),
+    "page.": "eine Autor-, Sprecher- oder Serien-Überwachung an.",
+    "New on Audible": "Neu bei Audible",
+    "Discover more": "Mehr entdecken",
+    "The Audible catalogue is unavailable right now. Try again later.": (
+        "Der Audible-Katalog ist gerade nicht erreichbar. Versuche es später erneut."
+    ),
+    "No new releases found in the Audible catalogue.": (
+        "Keine Neuerscheinungen im Audible-Katalog gefunden."
+    ),
+    # Follow controls
+    "Following": "Gefolgt",
+    "Paused": "Pausiert",
+    "Pause": "Pausieren",
+    "Resume": "Fortsetzen",
+    "Unfollow": "Nicht mehr folgen",
+    "Follow": "Folgen",
+    # Title detail
+    "By": "Von",
+    "Narrated by": "Gelesen von",
+    "Release date": "Erscheinungsdatum",
+    "Preorder": "Vorbestellung",
+    "Length": "Länge",
+    "Language": "Sprache",
+    "Publisher": "Verlag",
+    "About this title": "Über diesen Titel",
+    "View on Audible": "Bei Audible ansehen",
+    "Open in Audiobookshelf": "In Audiobookshelf öffnen",
+    "From the Audible catalogue — not tracked by a watch.": (
+        "Aus dem Audible-Katalog – nicht durch eine Überwachung erfasst."
+    ),
+    "Find more in Discover": "Mehr in Entdecken finden",
+    "Status": "Status",
+    "reserved by {user}": "reserviert von {user}",
+    "bought by {user}": "gekauft von {user}",
+    "ignored by {user}": "ignoriert von {user}",
+    "Available in Audiobookshelf": "Verfügbar in Audiobookshelf",
+    "Reserve (I'll buy it)": "Reservieren (ich kaufe es)",
+    "Release reservation": "Reservierung freigeben",
+    "Mark as bought": "Als gekauft markieren",
+    "Ignore": "Ignorieren",
+    # States and kinds
+    "Reserved": "Reserviert",
+    "Bought": "Gekauft",
+    "Present": "Vorhanden",
+    "Ignored": "Ignoriert",
+    "Author": "Autor",
+    "Narrator": "Sprecher",
+    "Series": "Serie",
+    "Authors": "Autoren",
+    "Narrators": "Sprecher",
+    # Watched
+    "Authors, narrators and series that are checked on every scan.": (
+        "Autoren, Sprecher und Serien, die bei jedem Scan geprüft werden."
+    ),
+    "No watches yet. Add an author, narrator or series watch below.": (
+        "Noch keine Überwachungen. Füge unten eine Autor-, Sprecher- oder Serien-Überwachung hinzu."
+    ),
+    "Active": "Aktiv",
+    "Kind": "Art",
+    "ASIN": "ASIN",
+    "Region": "Region",
+    "Languages": "Sprachen",
+    "Last scan": "Letzter Scan",
+    "name match": "Namenssuche",
+    "never": "nie",
+    "Last error: {error}": "Letzter Fehler: {error}",
+    "Edit": "Bearbeiten",
+    "Delete": "Löschen",
+    "Add a watch": "Überwachung hinzufügen",
+    "Type": "Typ",
+    "Name": "Name",
+    "Audible ASIN": "Audible-ASIN",
+    "optional for authors and narrators": "optional für Autoren und Sprecher",
+    "Add watch": "Überwachung anlegen",
+    (
+        "A series watch needs the ASIN of the series. Author and narrator watches match by "
+        "name; an optional ASIN narrows author matching. New watches start with the current "
+        "catalogue as baseline, so only later releases and preorders are reported. Deleting "
+        "a watch also removes its titles."
+    ): (
+        "Eine Serien-Überwachung benötigt die ASIN der Serie. Autor- und "
+        "Sprecher-Überwachungen gleichen über den Namen ab; eine optionale ASIN "
+        "schränkt die Autor-Zuordnung ein. Neue Überwachungen nutzen den aktuellen "
+        "Katalog als Ausgangsbasis, damit nur spätere Erscheinungen und "
+        "Vorbestellungen gemeldet werden. Das Löschen einer Überwachung entfernt "
+        "auch ihre Titel."
+    ),
+    "Following {authors}, {narrators}, {series}": ("Verfolgt: {authors}, {narrators}, {series}"),
+    "1 author": "1 Autor",
+    "{count} authors": "{count} Autoren",
+    "1 narrator": "1 Sprecher",
+    "{count} narrators": "{count} Sprecher",
+    "1 series": "1 Serie",
+    "{count} series": "{count} Serien",
+    # Watch edit
+    "Edit watch": "Überwachung bearbeiten",
+    "Change what this watch looks for. Pause state and scan history stay as they are.": (
+        "Ändere, wonach diese Überwachung sucht. Pausenzustand und Scan-Verlauf bleiben erhalten."
+    ),
+    "Save changes": "Änderungen speichern",
+    "Cancel": "Abbrechen",
+    (
+        "A series watch needs the ASIN of the series. Author and narrator watches match by "
+        "name; an optional ASIN narrows author matching."
+    ): (
+        "Eine Serien-Überwachung benötigt die ASIN der Serie. Autor- und "
+        "Sprecher-Überwachungen gleichen über den Namen ab; eine optionale ASIN "
+        "schränkt die Autor-Zuordnung ein."
+    ),
+    # Author / narrator / series pages
+    "Live catalogue results are unavailable right now.": (
+        "Live-Ergebnisse aus dem Katalog sind gerade nicht verfügbar."
+    ),
+    "No titles by this author yet.": "Noch keine Titel von diesem Autor.",
+    "No titles by this narrator yet.": "Noch keine Titel von diesem Sprecher.",
+    "No titles in this series yet.": "Noch keine Titel in dieser Serie.",
+    # Lists
+    "Titles grouped by where they are in the buying and library flow.": (
+        "Titel, gruppiert nach ihrer Position im Kauf- und Bibliotheksablauf."
+    ),
+    "No titles here.": "Keine Titel vorhanden.",
+    # Search
+    "Title, author, series, ASIN, publisher": "Titel, Autor, Serie, ASIN, Verlag",
+    "Sort": "Sortieren",
+    "Search titles by name, author, series, ASIN or publisher.": (
+        "Suche Titel nach Name, Autor, Serie, ASIN oder Verlag."
+    ),
+    "No titles matched your search.": "Keine Titel entsprechen deiner Suche.",
+    "In your lists": "In deinen Listen",
+    "From the Audible catalogue": "Aus dem Audible-Katalog",
+    "The Audible catalogue is unavailable right now — results only include your own lists.": (
+        "Der Audible-Katalog ist gerade nicht erreichbar – Ergebnisse stammen nur "
+        "aus deinen Listen."
+    ),
+    "Newest": "Neueste",
+    "Oldest": "Älteste",
+    "Title (A-Z)": "Titel (A–Z)",
+    "Author (A-Z)": "Autor (A–Z)",
+    # Discover
+    "Search the Audible catalogue for titles, authors, narrators and series.": (
+        "Durchsuche den Audible-Katalog nach Titeln, Autoren, Sprechern und Serien."
+    ),
+    "Search the Audible catalogue": "Audible-Katalog durchsuchen",
+    "Title, author, narrator or series": "Titel, Autor, Sprecher oder Serie",
+    "What do you want to listen to next?": "Was möchtest du als Nächstes hören?",
+    "Enter a title, author, narrator or series name to search the Audible catalogue.": (
+        "Gib einen Titel-, Autor-, Sprecher- oder Seriennamen ein, um den "
+        "Audible-Katalog zu durchsuchen."
+    ),
+    "Try one of these:": "Probiere eines davon:",
+    "The catalogue is taking a break": "Der Katalog macht gerade Pause",
+    "Best matches for “{query}”": "Beste Treffer für „{query}“",
+    "Audiobook": "Hörbuch",
+    "No catalogue titles matched your search.": "Keine Katalogtitel entsprechen deiner Suche.",
+    # Listening history
+    "Your Audiobookshelf listening history, matched to this login by email or username.": (
+        "Dein Hörverlauf aus Audiobookshelf, per E-Mail oder Benutzername diesem Login zugeordnet."
+    ),
+    "Loading listening history…": "Hörverlauf wird geladen…",
+    "JavaScript is off.": "JavaScript ist deaktiviert.",
+    "Load the list": "Liste laden",
+    "Audiobookshelf is not configured.": "Audiobookshelf ist nicht konfiguriert.",
+    "Configure Audiobookshelf in Settings": ("Audiobookshelf in den Einstellungen konfigurieren"),
+    "Ask an admin to configure Audiobookshelf in Settings.": (
+        "Bitte einen Admin, Audiobookshelf in den Einstellungen zu konfigurieren."
+    ),
+    (
+        "Listening history is unavailable right now. Audiobookshelf could not be reached. "
+        "Try again later."
+    ): (
+        "Der Hörverlauf ist gerade nicht verfügbar. Audiobookshelf war nicht "
+        "erreichbar. Versuche es später erneut."
+    ),
+    "No matching Audiobookshelf user": "Kein passender Audiobookshelf-Benutzer",
+    "This login could not be matched to an Audiobookshelf user.": (
+        "Diesem Login konnte kein Audiobookshelf-Benutzer zugeordnet werden."
+    ),
+    "Looked for email": "Gesucht wurde nach E-Mail",
+    "and username": "und Benutzername",
+    "Title, author, narrator, ASIN": "Titel, Autor, Sprecher, ASIN",
+    "Time range": "Zeitraum",
+    "Device": "Gerät",
+    "All devices": "Alle Geräte",
+    "Apply": "Anwenden",
+    "Reset": "Zurücksetzen",
+    "All time": "Gesamt",
+    "Last 7 days": "Letzte 7 Tage",
+    "Last 30 days": "Letzte 30 Tage",
+    "Last 90 days": "Letzte 90 Tage",
+    "Last 365 days": "Letzte 365 Tage",
+    "All types": "Alle Typen",
+    "Books": "Hörbücher",
+    "Podcasts": "Podcasts",
+    "Newest first": "Neueste zuerst",
+    "Oldest first": "Älteste zuerst",
+    "No listening sessions match these filters.": ("Keine Hörsitzungen passen zu diesen Filtern."),
+    "by {author}": "von {author}",
+    "Last session: {date}": "Letzte Sitzung: {date}",
+    "{count} sessions · {time} in total": "{count} Sitzungen · {time} insgesamt",
+    "Listening history pages": "Seiten des Hörverlaufs",
+    "Previous": "Zurück",
+    "Next": "Weiter",
+    "Page {page} of {total_pages}": "Seite {page} von {total_pages}",
+    "starts at {time}": "beginnt bei {time}",
+    "from the start": "von Anfang an",
+    "0 min": "0 Min.",
+    "<1 min": "<1 Min.",
+    "{hours} h {minutes:02d} min": "{hours} Std. {minutes:02d} Min.",
+    "{hours} h": "{hours} Std.",
+    "{minutes} min": "{minutes} Min.",
+    "1 session": "1 Sitzung",
+    "{count} sessions": "{count} Sitzungen",
+    "1 different title": "1 verschiedener Titel",
+    "{count} different titles": "{count} verschiedene Titel",
+    "{time} listened": "{time} gehört",
+    # Settings
+    (
+        "Saved values are stored in the database and take precedence over environment "
+        "variables. They apply to the pages, scheduled scans, mail and push notifications."
+    ): (
+        "Gespeicherte Werte liegen in der Datenbank und haben Vorrang vor "
+        "Umgebungsvariablen. Sie gelten für die Seiten, geplante Scans, E-Mail und "
+        "Push-Benachrichtigungen."
+    ),
+    "Users & roles": "Benutzer & Rollen",
+    "No users have signed in yet.": "Noch keine Benutzer angemeldet.",
+    "Username": "Benutzername",
+    "Role": "Rolle",
+    "Created": "Erstellt",
+    "Last login": "Letzter Login",
+    "Change role": "Rolle ändern",
+    "Role for {username}": "Rolle für {username}",
+    "Save": "Speichern",
+    "Base URL": "Basis-URL",
+    "API key": "API-Schlüssel",
+    "configured": "konfiguriert",
+    "not set": "nicht gesetzt",
+    "Leave blank to keep the current key": ("Leer lassen, um den aktuellen Schlüssel zu behalten"),
+    "Clear stored key": "Gespeicherten Schlüssel löschen",
+    "Library": "Bibliothek",
+    "Library name or id (empty selects the first)": (
+        "Name oder ID der Bibliothek (leer wählt die erste)"
+    ),
+    "Save Audiobookshelf": "Audiobookshelf speichern",
+    "Mail": "E-Mail",
+    "SMTP host": "SMTP-Host",
+    "SMTP port": "SMTP-Port",
+    "SMTP user": "SMTP-Benutzer",
+    "SMTP password": "SMTP-Passwort",
+    "Leave blank to keep the current password": (
+        "Leer lassen, um das aktuelle Passwort zu behalten"
+    ),
+    "Clear stored password": "Gespeichertes Passwort löschen",
+    "Sender address": "Absenderadresse",
+    "Recipients": "Empfänger",
+    "Save mail": "E-Mail speichern",
+    "Push (ntfy)": "Push (ntfy)",
+    "Last push error: {error}": "Letzter Push-Fehler: {error}",
+    "Enable push notifications": "Push-Benachrichtigungen aktivieren",
+    "ntfy server URL": "ntfy-Server-URL",
+    "Topic": "Thema",
+    "Access token": "Zugriffstoken",
+    "Leave blank to keep the current token": ("Leer lassen, um das aktuelle Token zu behalten"),
+    "Clear stored token": "Gespeichertes Token löschen",
+    "Save push settings": "Push-Einstellungen speichern",
+    "Send test push": "Test-Push senden",
+    "Audible & scanning": "Audible & Scannen",
+    "Scan scheduler:": "Scan-Zeitplan:",
+    "enabled": "aktiviert",
+    "disabled": "deaktiviert",
+    "(set by SCAN_ENABLED).": "(festgelegt durch SCAN_ENABLED).",
+    "Current schedule:": "Aktueller Zeitplan:",
+    "Maximum catalogue pages": "Maximale Katalogseiten",
+    "Scan time (HH:MM)": "Scan-Zeit (HH:MM)",
+    "Scan timezone": "Zeitzone des Scans",
+    "Save Audible settings": "Audible-Einstellungen speichern",
+    # Preferences
+    "Choose the app language and the audiobook languages you prefer.": (
+        "Wähle die App-Sprache und die Hörbuchsprachen, die du bevorzugst."
+    ),
+    "App language": "App-Sprache",
+    "Audiobook languages": "Hörbuchsprachen",
+    "Used as the default language filter for new watches and follows.": (
+        "Wird als Standard-Sprachfilter für neue Überwachungen und Follows verwendet."
+    ),
+    "German": "Deutsch",
+    "English": "Englisch",
+    "French": "Französisch",
+    "Spanish": "Spanisch",
+    "Italian": "Italienisch",
+    "Dutch": "Niederländisch",
+    "Polish": "Polnisch",
+    "Swedish": "Schwedisch",
+    "Japanese": "Japanisch",
+    "Save preferences": "Präferenzen speichern",
+    # Flash messages
+    "Watch added.": "Überwachung hinzugefügt.",
+    "Watch updated.": "Überwachung aktualisiert.",
+    "Watch deleted, including its titles.": "Überwachung inklusive ihrer Titel gelöscht.",
+    "Watch not found.": "Überwachung nicht gefunden.",
+    "Watch paused.": "Überwachung pausiert.",
+    "Watch resumed.": "Überwachung fortgesetzt.",
+    "Already following.": "Wird bereits verfolgt.",
+    "Title reserved for you.": "Titel für dich reserviert.",
+    "Reservation released.": "Reservierung freigegeben.",
+    "Marked as bought. Waiting for import into Audiobookshelf.": (
+        "Als gekauft markiert. Warte auf den Import in Audiobookshelf."
+    ),
+    "Title ignored.": "Titel ignoriert.",
+    "Only the user who reserved this title can release it.": (
+        "Nur wer diesen Titel reserviert hat, kann die Reservierung freigeben."
+    ),
+    "Only the user who reserved this title can mark it as bought.": (
+        "Nur wer diesen Titel reserviert hat, kann ihn als gekauft markieren."
+    ),
+    "Only new titles can be ignored.": "Nur neue Titel können ignoriert werden.",
+    "Settings saved.": "Einstellungen gespeichert.",
+    "Role updated.": "Rolle aktualisiert.",
+    "At least one admin is required.": "Mindestens ein Admin ist erforderlich.",
+    "User not found.": "Benutzer nicht gefunden.",
+    "Choose admin or user.": "Wähle Admin oder Benutzer.",
+    "Preferences saved.": "Präferenzen gespeichert.",
+    "Already reserved by {user}.": "Bereits von {user} reserviert.",
+    "Title cannot be reserved (state: {state}).": (
+        "Titel kann nicht reserviert werden (Status: {state})."
+    ),
+    "Push test failed: {error}": "Push-Test fehlgeschlagen: {error}",
+    "Test push sent.": "Test-Push gesendet.",
+    # Validation
+    "Choose author, narrator or series.": "Wähle Autor, Sprecher oder Serie.",
+    "Enter a name (at most 200 characters).": ("Gib einen Namen ein (höchstens 200 Zeichen)."),
+    "ASIN must be 10 letters or digits.": (
+        "Die ASIN muss aus 10 Buchstaben oder Ziffern bestehen."
+    ),
+    "A series watch needs the series ASIN.": (
+        "Eine Serien-Überwachung benötigt die ASIN der Serie."
+    ),
+    "Region must be a short code such as de, uk or us.": (
+        "Die Region muss ein kurzer Code wie de, uk oder us sein."
+    ),
+    "Languages must be comma-separated words such as german,english.": (
+        "Sprachen müssen durch Kommas getrennte Wörter sein, z. B. german,english."
+    ),
+    "Enter at least one language.": "Gib mindestens eine Sprache ein.",
+    "Choose English or Deutsch.": "Wähle Englisch oder Deutsch.",
+    # Runtime and release prefixes
+    "hr": "Std.",
+    "hrs": "Std.",
+    "min": "Min.",
+    "mins": "Min.",
+    "Preorder · ": "Vorbestellung · ",
+    "Releases ": "Erscheint ",
+    "Released ": "Erschienen ",
+}
+
+TRANSLATIONS_BY_LANGUAGE: dict[str, dict[str, str]] = {"de": TRANSLATIONS}
+
+# English words whose German plural differs from the singular (used with
+# ``translate_plural``). Other keys fall back to their normal translation.
+PLURALS_BY_LANGUAGE: dict[str, dict[str, str]] = {"de": {"Series": "Serien"}}
+
+
+def _language_code(lang: str | None) -> str:
+    code = (lang or "en").strip().lower().replace("_", "-")
+    if code in TRANSLATIONS_BY_LANGUAGE:
+        return code
+    return code.split("-", 1)[0]
+
+
+def _format(text: str, kwargs: dict[str, Any]) -> str:
+    if not kwargs:
+        return text
+    try:
+        return text.format(**kwargs)
+    except (KeyError, IndexError, ValueError):
+        return text
+
+
+def translate(text: str, lang: str | None = None, **kwargs: Any) -> str:
+    """Translate ``text`` into ``lang``; unknown texts and ``en`` stay unchanged."""
+    table = TRANSLATIONS_BY_LANGUAGE.get(_language_code(lang))
+    translated = table.get(text, text) if table is not None else text
+    return _format(translated, kwargs)
+
+
+def translate_plural(text: str, lang: str | None, count: int, **kwargs: Any) -> str:
+    """Translate ``text`` for ``count``; the plural table is optional."""
+    code = _language_code(lang)
+    if count != 1:
+        table = PLURALS_BY_LANGUAGE.get(code, {})
+        if text in table:
+            return _format(table[text], kwargs)
+    return translate(text, lang, **kwargs)

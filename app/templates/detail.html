@@ -19,14 +19,14 @@
     <h1>{{ title.title }}</h1>
     {% if title.subtitle %}<p class="subtitle">{{ title.subtitle }}</p>{% endif %}
     {% if title.authors %}
-    <p class="authors">By
+    <p class="authors">{{ t('By') }}
       {% for author in title.authors %}
       <a href="/authors/{{ author|urlencode }}">{{ author }}</a>{% if not loop.last %}, {% endif %}
       {% endfor %}
     </p>
     {% endif %}
     {% if title.narrators %}
-    <p class="narrators">Narrated by
+    <p class="narrators">{{ t('Narrated by') }}
       {% for narrator in title.narrators %}
       <a href="/narrators/{{ narrator|urlencode }}">{{ narrator }}</a>{% if not loop.last %}, {% endif %}
       {% endfor %}
@@ -36,74 +36,74 @@
     <dl class="facts">
       {% if title.release_date %}
       <div>
-        <dt>Release date</dt>
-        <dd>{{ title.release_date_display }}{% if title.is_preorder %} <span class="badge badge-preorder">Preorder</span>{% endif %}</dd>
+        <dt>{{ t('Release date') }}</dt>
+        <dd>{{ title.release_date_display }}{% if title.is_preorder %} <span class="badge badge-preorder">{{ t('Preorder') }}</span>{% endif %}</dd>
       </div>
       {% endif %}
       {% if title.runtime_text %}
-      <div><dt>Length</dt><dd>{{ title.runtime_text }}</dd></div>
+      <div><dt>{{ t('Length') }}</dt><dd>{{ title.runtime_text }}</dd></div>
       {% endif %}
       {% if title.language %}
-      <div><dt>Language</dt><dd>{{ title.language }}</dd></div>
+      <div><dt>{{ t('Language') }}</dt><dd>{{ title.language }}</dd></div>
       {% endif %}
       {% if title.publisher %}
-      <div><dt>Publisher</dt><dd>{{ title.publisher }}</dd></div>
+      <div><dt>{{ t('Publisher') }}</dt><dd>{{ title.publisher }}</dd></div>
       {% endif %}
     </dl>
 
     {% if title.description %}
     <section class="description">
-      <h2>About this title</h2>
+      <h2>{{ t('About this title') }}</h2>
       <p class="description-text">{{ title.description }}</p>
     </section>
     {% endif %}
 
     <div class="actions">
-      <a class="button" href="{{ title.audible_url }}" rel="noopener noreferrer">View on Audible</a>
+      <a class="button" href="{{ title.audible_url }}" rel="noopener noreferrer">{{ t('View on Audible') }}</a>
       {% if title.abs_url %}
-      <a class="button secondary" href="{{ title.abs_url }}" rel="noopener noreferrer">Open in Audiobookshelf</a>
+      <a class="button secondary" href="{{ title.abs_url }}" rel="noopener noreferrer">{{ t('Open in Audiobookshelf') }}</a>
       {% endif %}
     </div>
 
     {% if title.catalog %}
-    <p class="catalog-note">From the Audible catalogue — not tracked by a watch. <a href="/discover?q={{ title.title|urlencode }}">Find more in Discover</a></p>
+    <p class="catalog-note">{{ t('From the Audible catalogue — not tracked by a watch.') }} <a href="/discover?q={{ title.title|urlencode }}">{{ t('Find more in Discover') }}</a></p>
     {% else %}
     <section class="status-panel">
-      <h2>Status</h2>
+      <h2>{{ t('Status') }}</h2>
       <p class="status-line">
         <span class="badge badge-{{ title.state }}">{{ title.state_label }}</span>
-        {% if title.reserved_by %}<span>reserved by {{ title.reserved_by }}</span>{% endif %}
-        {% if title.bought_by %}<span>bought by {{ title.bought_by }}</span>{% endif %}
-        {% if title.ignored_by %}<span>ignored by {{ title.ignored_by }}</span>{% endif %}
-        {% if title.state == 'present' %}<span>Available in Audiobookshelf</span>{% endif %}
+        {% if title.reserved_by %}<span>{{ t('reserved by {user}', user=title.reserved_by) }}</span>{% endif %}
+        {% if title.bought_by %}<span>{{ t('bought by {user}', user=title.bought_by) }}</span>{% endif %}
+        {% if title.ignored_by %}<span>{{ t('ignored by {user}', user=title.ignored_by) }}</span>{% endif %}
+        {% if title.state == 'present' %}<span>{{ t('Available in Audiobookshelf') }}</span>{% endif %}
       </p>
       <div class="actions">
         {% if title.can_reserve %}
         <form method="post" action="/titles/{{ title.asin }}/reserve">
           <input type="hidden" name="csrf" value="{{ csrf }}">
           <input type="hidden" name="next" value="{{ next_path }}">
-          <button type="submit" class="button">Reserve (I'll buy it)</button>
+          <button type="submit" class="button">{{ t("Reserve (I'll buy it)") }}</button>
         </form>
         {% endif %}
         {% if title.can_release %}
         <form method="post" action="/titles/{{ title.asin }}/release">
           <input type="hidden" name="csrf" value="{{ csrf }}">
           <input type="hidden" name="next" value="{{ next_path }}">
-          <button type="submit" class="button secondary">Release reservation</button>
+          <button type="submit" class="button secondary">{{ t('Release reservation') }}</button>
         </form>
         {% endif %}
         {% if title.can_buy %}
         <form method="post" action="/titles/{{ title.asin }}/bought">
           <input type="hidden" name="csrf" value="{{ csrf }}">
           <input type="hidden" name="next" value="{{ next_path }}">
-          <button type="submit" class="button">Mark as bought</button>
+          <button type="submit" class="button">{{ t('Mark as bought') }}</button>
         </form>
         {% endif %}
         {% if title.can_ignore %}
         <form method="post" action="/titles/{{ title.asin }}/ignore">
           <input type="hidden" name="csrf" value="{{ csrf }}">
           <input type="hidden" name="next" value="{{ next_path }}">
-          <button type="submit" class="button danger">Ignore</button>
+          <button type="submit" class="button danger">{{ t('Ignore') }}</button>
         </form>
         {% endif %}
       </div>

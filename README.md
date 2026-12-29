@@ -153,6 +153,34 @@ page; leaving them blank keeps the stored value, and a **clear stored key**
 checkbox removes it. Values are validated with the same `Settings` model used
 for environment configuration.
 
+## Languages and preferences
+
+The UI is English by default. Every signed-in user can open `/preferences`
+(linked from the account menu next to **Settings**) and choose:
+
+- the app language: **English** or **Deutsch**. It is stored per user in
+  `users.language` and applied to every page, server-generated label, flash
+  message and the HTML `lang` attribute for that user.
+- preferred audiobook languages from a checkbox list (German, English, French,
+  Spanish, Italian, Dutch, Polish, Swedish, Japanese). They are stored as a
+  sorted comma-separated list in `users.audiobook_languages`.
+
+The preferred audiobook languages are the defaults for new watches, follow
+buttons on author/narrator/series pages and Discover, the **Add a watch** form,
+and watches created without a `languages` field. When unset they fall back to
+`AUDIBLE_LANGUAGES` (or the stored Audible settings override). An existing
+database gets the two columns through an idempotent migration on startup.
+
+UI translations live in `app/i18n.py`. Keys are the exact English source
+strings and values are the German renderings; templates call the Jinja global
+`t('English text')` and Python code calls `translate(text, lang)`. English is
+always the fallback and the default, so untranslated strings render in English.
+To add another UI language, add a `dict[str, str]` with the same English keys,
+register it in `TRANSLATIONS_BY_LANGUAGE`, add its code to
+`SUPPORTED_LANGUAGES`, and add an entry to `APP_LANGUAGE_OPTIONS` in
+`app/main.py`. User and catalogue content (titles, authors, narrators, series
+names, descriptions) is never translated.
+
 A watch starts with the current catalogue as baseline: only titles with a release
 date on or after the watch creation date (with one day of grace) are recorded.
 Preorders with future release dates are included and marked as preorder. A title

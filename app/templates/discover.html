@@ -1,23 +1,23 @@
 {% extends "base.html" %}
-{% block title %}Discover · Audiobook Watchlist{% endblock %}
+{% block title %}{{ t('Discover') }} · Audiobook Watchlist{% endblock %}
 {% block content %}
 <div class="page-head">
-  <h1>Discover</h1>
-  <p class="lede">Search the Audible catalogue for titles, authors, narrators and series.</p>
+  <h1>{{ t('Discover') }}</h1>
+  <p class="lede">{{ t('Search the Audible catalogue for titles, authors, narrators and series.') }}</p>
 </div>
 
 <form class="search-page-form" method="get" action="/discover" role="search">
-  <label for="discover-q">Search the Audible catalogue
-    <input id="discover-q" type="search" name="q" value="{{ q }}" placeholder="Title, author, narrator or series" maxlength="200" autocomplete="off" spellcheck="false">
+  <label for="discover-q">{{ t('Search the Audible catalogue') }}
+    <input id="discover-q" type="search" name="q" value="{{ q }}" placeholder="{{ t('Title, author, narrator or series') }}" maxlength="200" autocomplete="off" spellcheck="false">
   </label>
-  <button type="submit" class="button">Discover</button>
+  <button type="submit" class="button">{{ t('Discover') }}</button>
 </form>
 
 {% if not q %}
 <div class="empty-state">
-  <h2>What do you want to listen to next?</h2>
-  <p>Enter a title, author, narrator or series name to search the Audible catalogue.</p>
-  <p class="example-label">Try one of these:</p>
+  <h2>{{ t('What do you want to listen to next?') }}</h2>
+  <p>{{ t('Enter a title, author, narrator or series name to search the Audible catalogue.') }}</p>
+  <p class="example-label">{{ t('Try one of these:') }}</p>
   <p class="example-chips">
     <a class="example-chip" href="/discover?q=Primal%20Hunter">Primal Hunter</a>
     <a class="example-chip" href="/discover?q=Agatha%20Christie">Agatha Christie</a>
@@ -27,12 +27,12 @@
 </div>
 {% elif catalog_unavailable %}
 <div class="empty-state">
-  <h2>The catalogue is taking a break</h2>
-  <p>The Audible catalogue is unavailable right now. Try again later.</p>
+  <h2>{{ t('The catalogue is taking a break') }}</h2>
+  <p>{{ t('The Audible catalogue is unavailable right now. Try again later.') }}</p>
 </div>
 {% else %}
 {% if results %}
-<p class="discover-summary">Best matches for “{{ q }}” <span class="count">{{ results|length }}</span></p>
+<p class="discover-summary">{{ t('Best matches for “{query}”', query=q) }} <span class="count">{{ results|length }}</span></p>
 <ol class="discover-results">
   {% for item in results %}
   <li class="result-item result-{{ item.kind }}">
@@ -42,7 +42,7 @@
         {% if item.cover_url %}<img src="{{ item.cover_url }}" alt="" loading="lazy" referrerpolicy="no-referrer">{% else %}<span class="cover-placeholder" aria-hidden="true">{{ item.cover_letter }}</span>{% endif %}
       </span>
       <span class="result-text">
-        <span class="result-kind">Audiobook</span>
+        <span class="result-kind">{{ t('Audiobook') }}</span>
         <span class="result-name">{{ item.title }}</span>
         <span class="result-meta">{% if item.authors_text %}{{ item.authors_text }}{% endif %}{% if item.series_text %} · {{ item.series_text }}{% endif %}{% if item.release_text %} · {{ item.release_text }}{% endif %}</span>
       </span>
@@ -65,7 +65,7 @@
   {% endfor %}
 </ol>
 {% else %}
-<p class="empty">{{ message or 'No catalogue titles matched your search.' }}</p>
+<p class="empty">{{ t(message or 'No catalogue titles matched your search.') }}</p>
 {% endif %}
 {% endif %}
 {% endblock %}

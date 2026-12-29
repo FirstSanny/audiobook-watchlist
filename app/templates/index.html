@@ -1,16 +1,16 @@
 {% extends "base.html" %}
-{% block title %}New · Audiobook Watchlist{% endblock %}
+{% block title %}{{ t('New') }} · Audiobook Watchlist{% endblock %}
 {% block content %}
 <div class="page-head">
-  <h1>New</h1>
-  <p class="lede">Newly found releases and preorders.</p>
+  <h1>{{ t('New') }}</h1>
+  <p class="lede">{{ t('Newly found releases and preorders.') }}</p>
 </div>
 
 {% if not titles %}
-<p class="empty">No new titles right now. Add an author, narrator or series watch on the <a href="/watched">Watched</a> page.</p>
+<p class="empty">{{ t('No new titles right now. Add an author, narrator or series watch on the') }} <a href="/watched">{{ t('Watched') }}</a> {{ t('page.') }}</p>
 {% else %}
 <div class="grid">
-  {% for t in titles %}
+  {% for title in titles %}
   {% include "_card.html" %}
   {% endfor %}
 </div>
@@ -18,16 +18,16 @@
 
 <section class="shelf audible-row" aria-labelledby="audible-new-heading">
   <div class="section-head">
-    <h2 id="audible-new-heading">New on Audible</h2>
-    <a class="more-link" href="/discover">Discover more</a>
+    <h2 id="audible-new-heading">{{ t('New on Audible') }}</h2>
+    <a class="more-link" href="/discover">{{ t('Discover more') }}</a>
   </div>
   {% if not audible_available %}
-  <p class="empty">The Audible catalogue is unavailable right now. Try again later.</p>
+  <p class="empty">{{ t('The Audible catalogue is unavailable right now. Try again later.') }}</p>
   {% elif not audible_titles %}
-  <p class="empty">No new releases found in the Audible catalogue.</p>
+  <p class="empty">{{ t('No new releases found in the Audible catalogue.') }}</p>
   {% else %}
   <div class="grid">
-    {% for t in audible_titles %}
+    {% for title in audible_titles %}
     {% include "_card.html" %}
     {% endfor %}
   </div>

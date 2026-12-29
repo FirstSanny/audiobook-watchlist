@@ -1,16 +1,16 @@
 <div class="follow-control">
   {% if follow_watch %}
-  <span class="badge badge-following">Following</span>
-  {% if not follow_watch.active %}<span class="badge badge-paused">Paused</span>{% endif %}
+  <span class="badge badge-following">{{ t('Following') }}</span>
+  {% if not follow_watch.active %}<span class="badge badge-paused">{{ t('Paused') }}</span>{% endif %}
   <form method="post" action="/watches/{{ follow_watch.id }}/toggle" class="inline-form">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="hidden" name="next" value="{{ follow_next }}">
-    <button type="submit" class="button secondary{{ ' small' if follow_compact else '' }}">{{ 'Pause' if follow_watch.active else 'Resume' }}</button>
+    <button type="submit" class="button secondary{{ ' small' if follow_compact else '' }}">{{ t('Pause') if follow_watch.active else t('Resume') }}</button>
   </form>
   <form method="post" action="/watches/{{ follow_watch.id }}/delete" class="inline-form">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="hidden" name="next" value="{{ follow_next }}">
-    <button type="submit" class="button danger{{ ' small' if follow_compact else '' }}">Unfollow</button>
+    <button type="submit" class="button danger{{ ' small' if follow_compact else '' }}">{{ t('Unfollow') }}</button>
   </form>
   {% else %}
   <form method="post" action="/watches" class="inline-form follow-form">
@@ -21,7 +21,7 @@
     <input type="hidden" name="asin" value="{{ follow_asin|default('') }}">
     <input type="hidden" name="region" value="{{ default_region }}">
     <input type="hidden" name="languages" value="{{ default_languages }}">
-    <button type="submit" class="button primary{{ ' small' if follow_compact else '' }}" aria-pressed="false">Follow</button>
+    <button type="submit" class="button primary{{ ' small' if follow_compact else '' }}" aria-pressed="false">{{ t('Follow') }}</button>
   </form>
   {% endif %}
 </div>
