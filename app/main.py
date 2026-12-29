@@ -814,6 +814,47 @@ def _history_title_key(session: dict[str, Any]) -> str:
     return "title:" + _session_title(session).casefold()
 
 
+def _group_history_sessions(sessions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Collapse sessions per title, keeping the newest session as the representative."""
+    groups: dict[str, dict[str, Any]] = {}
+    for session in sessions:
+        meta = _session_metadata(session)
+        asin = str(meta.get("asin") or "").strip().upper()
+        key = f"asin:{asin}" if asin else _history_title_key(session)
+        started = _session_started_at(session)
+        stamp = started.timestamp() if started is not None else 0.0
+        seconds = _as_seconds(session.get("timeListening"))
+        entry = groups.get(key)
+        if entry is None:
+            groups[key] = {
+                "key": key,
+                "sessions": [session],
+                "last": session,
+                "last_stamp": stamp,
+                "total_seconds": seconds,
+            }
+            continue
+        entry["sessions"].append(session)
+        entry["total_seconds"] += seconds
+        if stamp >= entry["last_stamp"]:
+            entry["last"] = session
+            entry["last_stamp"] = stamp
+    return list(groups.values())
+
+
+def _sort_history_groups(groups: list[dict[str, Any]], sort_key: str) -> list[dict[str, Any]]:
+    return sorted(groups, key=lambda group: group["last_stamp"], reverse=sort_key != "oldest")
+
+
+def _history_group_row_view(group: dict[str, Any]) -> dict[str, Any]:
+    row = _history_row_view(group["last"])
+    row["sessions_count"] = len(group["sessions"])
+    row["total_time_text"] = _format_listen_time(group["total_seconds"])
+    asin = str(row.get("asin") or "").strip().upper()
+    row["url"] = f"/titles/{asin}" if _ASIN_RE.fullmatch(asin) else ""
+    return row
+
+
 def _history_summary(sessions: list[dict[str, Any]]) -> str:
     total_seconds = sum(_as_seconds(session.get("timeListening")) for session in sessions)
     titles = {_history_title_key(session) for session in sessions}
@@ -1956,12 +1997,12 @@ def create_app(
             device=device_key,
             now=datetime.now(UTC),
         )
-        ordered = _sort_history_sessions(filtered, sort_key)
+        ordered = _sort_history_groups(_group_history_sessions(filtered), sort_key)
         total_pages = max(1, (len(ordered) + HISTORY_PAGE_SIZE - 1) // HISTORY_PAGE_SIZE)
         page_number = min(page_number, total_pages)
         start = (page_number - 1) * HISTORY_PAGE_SIZE
         rows = [
-            _history_row_view(session) for session in ordered[start : start + HISTORY_PAGE_SIZE]
+            _history_group_row_view(group) for group in ordered[start : start + HISTORY_PAGE_SIZE]
         ]
         query_params = {
             "q": query,

@@ -411,3 +411,37 @@ def test_history_cover_proxy_returns_404_on_abs_error(settings: Settings) -> Non
         response = client.get("/history/cover/item-1")
     assert response.status_code == 404
     assert response.content == b""
+
+
+def test_history_groups_sessions_per_title_and_links_details(settings: Settings) -> None:
+    sessions = [
+        make_session(
+            "s1",
+            title="Dungeon Crawler Carl",
+            author="Matt Dinniman",
+            asin="B0HP21MQ8F",
+            days_ago=5,
+            time_listening=600,
+            library_item_id="item-a",
+        ),
+        make_session(
+            "s2",
+            title="Dungeon Crawler Carl",
+            author="Matt Dinniman",
+            asin="B0HP21MQ8F",
+            days_ago=1,
+            time_listening=900,
+            library_item_id="item-a",
+        ),
+        make_session("s3", title="Other Book", author="Someone", days_ago=2, time_listening=300),
+    ]
+    fake = FakeHistoryAbs(users=USERS, sessions={"u-email": sessions})
+    with history_client(settings, fake, user="akadmin", email="ale.bartsch@gmail.com") as client:
+        page = client.get("/history")
+        assert page.status_code == 200
+        assert page.text.count('class="history-row"') == 2
+        assert page.text.count("Dungeon Crawler Carl") == 1
+        assert 'href="/titles/B0HP21MQ8F"' in page.text
+        assert "Last session:" in page.text
+        assert "2 sessions · 25 min in total" in page.text
+        assert page.text.count('class="history-row-link"') == 2

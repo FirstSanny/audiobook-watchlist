@@ -1154,13 +1154,35 @@ th {
 }
 
 .history-row {
-  display: flex;
-  gap: 0.9rem;
-  padding: 0.85rem;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--panel);
   min-width: 0;
+}
+
+.history-row-link {
+  display: flex;
+  gap: 0.9rem;
+  padding: 0.85rem;
+  color: inherit;
+  text-decoration: none;
+  min-width: 0;
+  border-radius: var(--radius);
+}
+
+a.history-row-link:hover {
+  background: rgba(248, 153, 28, 0.05);
+}
+
+a.history-row-link:hover .history-title,
+a.history-row-link:focus-visible .history-title {
+  color: var(--accent);
+}
+
+.history-more {
+  margin: 0.25rem 0 0;
+  color: var(--muted);
+  font-size: 0.8rem;
 }
 
 .history-cover {
@@ -1290,7 +1312,7 @@ th {
     width: 100%;
   }
 
-  .history-row {
+  .history-row-link {
     padding: 0.7rem;
     gap: 0.65rem;
   }

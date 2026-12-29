@@ -64,20 +64,25 @@
 <ul class="history-list">
   {% for row in rows %}
   <li class="history-row">
-    <div class="history-cover" aria-hidden="true">
-      <span>{{ row.cover_letter }}</span>
-      {% if row.has_cover %}<img src="{{ row.cover_url }}" alt="" loading="lazy" width="64" height="96">{% endif %}
-    </div>
-    <div class="history-body">
-      <h3 class="history-title">{{ row.title }}</h3>
-      {% if row.author_text %}<p class="history-author">by {{ row.author_text }}</p>{% endif %}
-      {% if row.series_text %}<p class="history-series">{{ row.series_text }}</p>{% endif %}
-      <p class="history-meta">
-        <span>{{ row.date_text }}</span>
-        <span>{{ row.time_text }}</span>
-        <span>{{ row.progress_text }}</span>
-      </p>
-    </div>
+    {% if row.url %}<a class="history-row-link" href="{{ row.url }}">{% else %}<div class="history-row-link">{% endif %}
+      <div class="history-cover" aria-hidden="true">
+        <span>{{ row.cover_letter }}</span>
+        {% if row.has_cover %}<img src="{{ row.cover_url }}" alt="" loading="lazy" width="64" height="96">{% endif %}
+      </div>
+      <div class="history-body">
+        <h3 class="history-title">{{ row.title }}</h3>
+        {% if row.author_text %}<p class="history-author">by {{ row.author_text }}</p>{% endif %}
+        {% if row.series_text %}<p class="history-series">{{ row.series_text }}</p>{% endif %}
+        <p class="history-meta">
+          <span>Last session: {{ row.date_text }}</span>
+          <span>{{ row.time_text }}</span>
+          <span>{{ row.progress_text }}</span>
+        </p>
+        {% if row.sessions_count > 1 %}
+        <p class="history-more">{{ row.sessions_count }} sessions · {{ row.total_time_text }} in total</p>
+        {% endif %}
+      </div>
+    {% if row.url %}</a>{% else %}</div>{% endif %}
   </li>
   {% endfor %}
 </ul>
