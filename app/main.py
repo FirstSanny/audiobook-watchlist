@@ -31,7 +31,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import catalog, db
-from .abs_client import AbsClient, AbsError
+from .abs_client import AbsClient, AbsError, AbsIndex, find_abs_item
 from .audible import ProductInfo
 from .auth import create_oauth, csrf_matches, new_csrf_token
 from .catalog import AudibleClientFactory, CatalogCache
@@ -385,13 +385,25 @@ def _catalog_params(request: Request) -> dict[str, Any]:
     }
 
 
-def _catalog_title_view(info: ProductInfo, lang: str = "en") -> dict[str, Any]:
+def _catalog_title_view(
+    info: ProductInfo,
+    lang: str = "en",
+    *,
+    abs_index: AbsIndex | None = None,
+    abs_link_base: str = "",
+) -> dict[str, Any]:
     release_date = info.release_date
     release_text = ""
     if release_date:
         prefix = translate("Preorder · " if info.is_preorder else "Released ", lang)
         release_text = prefix + _format_date(release_date, lang)
     title_text = info.title.strip()
+    item_id = (
+        find_abs_item(abs_index, asin=info.asin, title=info.title, authors=info.authors)
+        if abs_index is not None
+        else None
+    )
+    abs_url = f"{abs_link_base}/item/{item_id}" if item_id and abs_link_base else None
     return {
         "asin": info.asin,
         "title": info.title,
@@ -418,7 +430,8 @@ def _catalog_title_view(info: ProductInfo, lang: str = "en") -> dict[str, Any]:
         "reserved_by": None,
         "bought_by": None,
         "ignored_by": None,
-        "abs_url": None,
+        "in_abs": bool(item_id),
+        "abs_url": abs_url,
         "can_reserve": False,
         "can_release": False,
         "can_buy": False,
@@ -1011,6 +1024,9 @@ def _discover_results(
     found: list[ProductInfo],
     watch_views: list[dict[str, Any]],
     lang: str = "en",
+    *,
+    abs_index: AbsIndex | None = None,
+    abs_link_base: str = "",
 ) -> list[dict[str, Any]]:
     """One mixed, best-match sorted list of titles, authors, narrators and series."""
     items: list[dict[str, Any]] = []
@@ -1035,7 +1051,7 @@ def _discover_results(
         title_score = max(title_score, int(0.7 * _match_score(query, " ".join(info.narrators))))
         if title_score > 0:
             title_score += max(0, 20 - rank)
-        view = _catalog_title_view(info, lang)
+        view = _catalog_title_view(info, lang, abs_index=abs_index, abs_link_base=abs_link_base)
         items.append(
             {
                 "kind": "title",
@@ -1050,6 +1066,8 @@ def _discover_results(
                 "release_text": view["release_text"],
                 "cover_url": view["cover_url"],
                 "cover_letter": view["cover_letter"],
+                "in_abs": view["in_abs"],
+                "is_preorder": info.is_preorder,
                 "url": f"/titles/{info.asin}",
             }
         )
@@ -1271,14 +1289,20 @@ def create_app(
             rows = db.list_titles(conn, "new")
             context = _base_context(request, conn, current_user)
             lang = str(context["lang"])
+            abs_index = db.load_abs_index(conn)
+            abs_link_base = active.abs_link_base_url
             context["titles"] = [
-                _title_view(row, current_user, active.abs_base_url, lang) for row in rows
+                _title_view(row, current_user, abs_link_base, lang, abs_index=abs_index)
+                for row in rows
             ]
         finally:
             conn.close()
         audible = catalog.new_on_audible(active, **_catalog_params(request))
         context["audible_available"] = audible is not None
-        context["audible_titles"] = [_catalog_title_view(info, lang) for info in (audible or [])]
+        context["audible_titles"] = [
+            _catalog_title_view(info, lang, abs_index=abs_index, abs_link_base=abs_link_base)
+            for info in (audible or [])
+        ]
         return templates.TemplateResponse(request=request, name="index.html", context=context)
 
     @app.get("/titles/{asin}", response_class=HTMLResponse)
@@ -1292,10 +1316,18 @@ def create_app(
             active = db.effective_settings(conn, settings)
             context = _base_context(request, conn, current_user)
             lang = str(context["lang"])
+            abs_index = db.load_abs_index(conn)
+            abs_link_base = active.abs_link_base_url
             if row is not None:
                 context.update(
                     {
-                        "title": _title_view(row, current_user, active.abs_base_url, lang),
+                        "title": _title_view(
+                            row,
+                            current_user,
+                            abs_link_base,
+                            lang,
+                            abs_index=abs_index,
+                        ),
                         "next_path": request.url.path,
                     }
                 )
@@ -1307,7 +1339,12 @@ def create_app(
                 raise HTTPException(status_code=404, detail="Title not found")
             context.update(
                 {
-                    "title": _catalog_title_view(info, lang),
+                    "title": _catalog_title_view(
+                        info,
+                        lang,
+                        abs_index=abs_index,
+                        abs_link_base=abs_link_base,
+                    ),
                     "next_path": request.url.path,
                 }
             )
@@ -1383,8 +1420,11 @@ def create_app(
             context = _base_context(request, conn, current_user)
             lang = str(context["lang"])
             watch_view = _watch_view(watch, lang) if watch is not None else None
+            abs_index = db.load_abs_index(conn)
+            abs_link_base = active.abs_link_base_url
             local_views = [
-                _title_view(row, current_user, active.abs_base_url, lang) for row in matches
+                _title_view(row, current_user, abs_link_base, lang, abs_index=abs_index)
+                for row in matches
             ]
             follow_next = "/authors/" + quote(name, safe="")
             context.update(
@@ -1407,7 +1447,11 @@ def create_app(
         live = catalog.author_titles(active, name, **_catalog_params(request))
         context["catalog_unavailable"] = live is None
         context["titles"] = _merge_title_views(
-            local_views, [_catalog_title_view(info, lang) for info in (live or [])]
+            local_views,
+            [
+                _catalog_title_view(info, lang, abs_index=abs_index, abs_link_base=abs_link_base)
+                for info in (live or [])
+            ],
         )
         _sort_views_by_release(context["titles"])
         return templates.TemplateResponse(request=request, name="author.html", context=context)
@@ -1433,8 +1477,11 @@ def create_app(
             context = _base_context(request, conn, current_user)
             lang = str(context["lang"])
             watch_view = _watch_view(watch, lang) if watch is not None else None
+            abs_index = db.load_abs_index(conn)
+            abs_link_base = active.abs_link_base_url
             local_views = [
-                _title_view(row, current_user, active.abs_base_url, lang) for row in matches
+                _title_view(row, current_user, abs_link_base, lang, abs_index=abs_index)
+                for row in matches
             ]
             follow_next = "/narrators/" + quote(name, safe="")
             context.update(
@@ -1457,7 +1504,11 @@ def create_app(
         live = catalog.narrator_titles(active, name, **_catalog_params(request))
         context["catalog_unavailable"] = live is None
         context["titles"] = _merge_title_views(
-            local_views, [_catalog_title_view(info, lang) for info in (live or [])]
+            local_views,
+            [
+                _catalog_title_view(info, lang, abs_index=abs_index, abs_link_base=abs_link_base)
+                for info in (live or [])
+            ],
         )
         _sort_views_by_release(context["titles"])
         return templates.TemplateResponse(request=request, name="narrator.html", context=context)
@@ -1483,8 +1534,11 @@ def create_app(
             search_name = query_name or watch_name or local_name
             context = _base_context(request, conn, current_user)
             lang = str(context["lang"])
+            abs_index = db.load_abs_index(conn)
+            abs_link_base = active.abs_link_base_url
             local_views = [
-                _title_view(row, current_user, active.abs_base_url, lang) for row in rows
+                _title_view(row, current_user, abs_link_base, lang, abs_index=abs_index)
+                for row in rows
             ]
             watch_view = _watch_view(watch, lang) if watch is not None else None
             follow_next = request.url.path
@@ -1516,7 +1570,11 @@ def create_app(
             )
         context["catalog_unavailable"] = attempted and live is None
         merged = _merge_title_views(
-            local_views, [_catalog_title_view(info, lang) for info in (live or [])]
+            local_views,
+            [
+                _catalog_title_view(info, lang, abs_index=abs_index, abs_link_base=abs_link_base)
+                for info in (live or [])
+            ],
         )
         merged.sort(
             key=lambda view: (
@@ -1538,6 +1596,8 @@ def create_app(
             lang = str(context["lang"])
             watch_views = [_watch_view(watch, lang) for watch in db.list_watches(conn)]
             default_languages = _preferred_language_text(conn, current_user, active)
+            abs_index = db.load_abs_index(conn)
+            abs_link_base = active.abs_link_base_url
         finally:
             conn.close()
         next_path = "/discover" + (f"?q={quote(query, safe='')}" if query else "")
@@ -1565,7 +1625,14 @@ def create_app(
             return templates.TemplateResponse(
                 request=request, name="discover.html", context=context
             )
-        results = _discover_results(query, found, watch_views, lang)
+        results = _discover_results(
+            query,
+            found,
+            watch_views,
+            lang,
+            abs_index=abs_index,
+            abs_link_base=abs_link_base,
+        )
         context["results"] = results
         context["title_count"] = sum(1 for item in results if item["kind"] == "title")
         context["entity_count"] = len(results) - int(context["title_count"])
@@ -1581,6 +1648,8 @@ def create_app(
             active = db.effective_settings(conn, settings)
             context = _base_context(request, conn, current_user)
             lang = str(context["lang"])
+            abs_index = db.load_abs_index(conn)
+            abs_link_base = active.abs_link_base_url
             shelves: list[dict[str, Any]] = []
             for key, label in LIST_SHELVES:
                 rows = db.list_titles(conn, key)
@@ -1590,7 +1659,13 @@ def create_app(
                         "label": translate(label, lang),
                         "count": len(rows),
                         "titles": [
-                            _title_view(row, current_user, active.abs_base_url, lang)
+                            _title_view(
+                                row,
+                                current_user,
+                                abs_link_base,
+                                lang,
+                                abs_index=abs_index,
+                            )
                             for row in rows
                         ],
                     }
@@ -1613,8 +1688,10 @@ def create_app(
         try:
             active = db.effective_settings(conn, settings)
             lang = current_language(request, conn)
+            abs_index = db.load_abs_index(conn)
+            abs_link_base = active.abs_link_base_url
             views = [
-                _title_view(row, current_user, active.abs_base_url, lang)
+                _title_view(row, current_user, abs_link_base, lang, abs_index=abs_index)
                 for row in db.list_titles(conn)
             ]
             if query:
@@ -1630,7 +1707,9 @@ def create_app(
                 else:
                     local_asins = {str(view["asin"]) for view in views}
                     catalog_views = [
-                        _catalog_title_view(info, lang)
+                        _catalog_title_view(
+                            info, lang, abs_index=abs_index, abs_link_base=abs_link_base
+                        )
                         for info in found
                         if str(info.asin) not in local_asins
                     ]
@@ -1676,8 +1755,15 @@ def create_app(
         conn = db.connect(settings.database_path)
         try:
             active = db.effective_settings(conn, settings)
+            abs_index = db.load_abs_index(conn)
             views = [
-                _title_view(row, current_user, active.abs_base_url) for row in db.list_titles(conn)
+                _title_view(
+                    row,
+                    current_user,
+                    active.abs_link_base_url,
+                    abs_index=abs_index,
+                )
+                for row in db.list_titles(conn)
             ]
         finally:
             conn.close()
@@ -1884,9 +1970,10 @@ def create_app(
             effective = db.effective_settings(conn, settings)
             updates: dict[str, Any] = {
                 "abs_base_url": (form.get("abs_base_url") or "").strip(),
+                "abs_public_url": (form.get("abs_public_url") or "").strip(),
                 "abs_library": (form.get("abs_library") or "").strip(),
             }
-            store_keys = ["abs_base_url", "abs_library"]
+            store_keys = ["abs_base_url", "abs_public_url", "abs_library"]
             secret_input = form.get("abs_api_key") or ""
             if form.get("clear_abs_api_key"):
                 updates["abs_api_key"] = ""
@@ -2541,18 +2628,32 @@ def _sort_title_views(views: list[dict[str, Any]], sort: str) -> None:
         views.sort(key=lambda v: (v["release_date"] or "", v["title"].casefold()), reverse=True)
 
 
-def _title_view(row: Any, current_user: str, abs_base_url: str, lang: str = "en") -> dict[str, Any]:
+def _title_view(
+    row: Any,
+    current_user: str,
+    abs_link_base: str,
+    lang: str = "en",
+    *,
+    abs_index: AbsIndex | None = None,
+) -> dict[str, Any]:
     authors = _json_list(row["authors"])
     narrators = _json_list(row["narrators"])
     state = str(row["state"])
-    abs_url = None
-    if row["abs_item_id"] and abs_base_url:
-        abs_url = f"{abs_base_url}/item/{row['abs_item_id']}"
+    item_id = row["abs_item_id"] or None
+    if not item_id and abs_index is not None:
+        item_id = find_abs_item(
+            abs_index,
+            asin=str(row["asin"]),
+            title=str(row["title"] or ""),
+            authors=authors,
+        )
+    in_abs = state == "present" or bool(item_id)
+    abs_url = f"{abs_link_base}/item/{item_id}" if item_id and abs_link_base else None
     release_date = row["release_date"]
     is_preorder = bool(row["is_preorder"])
     release_text = ""
     if release_date:
-        prefix = translate("Preorder · " if is_preorder else "Releases ", lang)
+        prefix = translate("Preorder · " if is_preorder else "Released ", lang)
         release_text = prefix + _format_date(str(release_date), lang)
     title_text = str(row["title"] or "")
     return {
@@ -2581,6 +2682,7 @@ def _title_view(row: Any, current_user: str, abs_base_url: str, lang: str = "en"
         "reserved_by": row["reserved_by"],
         "bought_by": row["bought_by"],
         "ignored_by": row["ignored_by"],
+        "in_abs": in_abs,
         "abs_url": abs_url,
         "can_reserve": state == "new",
         "can_release": state == "reserved" and row["reserved_by"] == current_user,

@@ -17,10 +17,12 @@ def _plural(count: int, singular: str, plural: str) -> str:
     return f"{count} {singular if count == 1 else plural}"
 
 
-def format_digest_subject(new_count: int, arrived_count: int) -> str:
+def format_digest_subject(new_count: int, arrived_count: int, released_count: int = 0) -> str:
     parts: list[str] = []
     if new_count:
         parts.append(_plural(new_count, "new title", "new titles"))
+    if released_count:
+        parts.append(f"{_plural(released_count, 'title', 'titles')} now available")
     if arrived_count:
         parts.append(f"{_plural(arrived_count, 'title', 'titles')} arrived in Audiobookshelf")
     if not parts:
@@ -67,14 +69,22 @@ def format_digest_body(
     new_titles: Iterable[dict[str, Any]],
     arrived_titles: Iterable[dict[str, Any]],
     public_url: str,
+    released_titles: Iterable[dict[str, Any]] = (),
 ) -> str:
     new_list = list(new_titles)
     arrived_list = list(arrived_titles)
+    released_list = list(released_titles)
     lines: list[str] = []
     if new_list:
         lines.append(f"New titles ({len(new_list)})")
         lines.append("")
         for title in new_list:
+            lines.extend(_title_lines(title, public_url))
+            lines.append("")
+    if released_list:
+        lines.append(f"Now available ({len(released_list)})")
+        lines.append("")
+        for title in released_list:
             lines.extend(_title_lines(title, public_url))
             lines.append("")
     if arrived_list:

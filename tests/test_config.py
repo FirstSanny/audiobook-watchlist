@@ -34,6 +34,7 @@ def test_derived_urls_and_recipients() -> None:
         oidc_client_id="id",
         oidc_client_secret="secret",
         abs_base_url="https://abs.example.com/",
+        abs_public_url="https://books.example.com/",
         abs_api_key="key",
         abs_library="Books",
         mail_to=" one@example.com, two@example.com ",
@@ -44,6 +45,12 @@ def test_derived_urls_and_recipients() -> None:
     )
     assert settings.callback_url == "https://watchlist.example.com/auth/callback"
     assert settings.abs_configured is True
+    assert settings.abs_base_url == "https://abs.example.com"
+    assert settings.abs_public_url == "https://books.example.com"
+    assert settings.abs_link_base_url == "https://books.example.com"
+    assert base(abs_base_url="http://audiobookshelf:80").abs_link_base_url == (
+        "http://audiobookshelf:80"
+    )
     assert settings.mail_recipients == ["one@example.com", "two@example.com"]
 
 

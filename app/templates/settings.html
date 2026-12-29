@@ -52,6 +52,9 @@
     <label>{{ t('Base URL') }}
       <input type="url" name="abs_base_url" value="{{ s.abs_base_url }}" placeholder="https://audiobookshelf.example.com">
     </label>
+    <label>{{ t('Public URL (for browser links)') }}
+      <input type="url" name="abs_public_url" value="{{ s.abs_public_url }}" placeholder="https://books.example.com">
+    </label>
     <label>{{ t('API key') }} <span class="muted">({{ t('configured') if abs_key_set else t('not set') }})</span>
       <input type="password" name="abs_api_key" value="" autocomplete="new-password" placeholder="{{ t('Leave blank to keep the current key') }}">
     </label>

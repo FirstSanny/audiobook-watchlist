@@ -6,8 +6,18 @@
       {% else %}
       <div class="cover cover-placeholder" aria-hidden="true">{{ title.cover_letter }}</div>
       {% endif %}
-      {% if not title.catalog and title.state != 'new' %}
-      <span class="badge badge-{{ title.state }}">{{ title.state_label }}</span>
+      {% if (not title.catalog and title.state != 'new' and title.state != 'present') or title.in_abs or title.is_preorder %}
+      <span class="cover-badges">
+        {% if not title.catalog and title.state != 'new' and title.state != 'present' %}
+        <span class="badge badge-{{ title.state }}">{{ title.state_label }}</span>
+        {% endif %}
+        {% if title.in_abs %}
+        <span class="badge badge-present">{{ t('In Audiobookshelf') }}</span>
+        {% endif %}
+        {% if title.is_preorder %}
+        <span class="badge badge-preorder">{{ t('Preorder') }}</span>
+        {% endif %}
+      </span>
       {% endif %}
     </div>
     <div class="card-body">

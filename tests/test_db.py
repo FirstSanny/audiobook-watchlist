@@ -7,6 +7,7 @@ from datetime import date
 import pytest
 
 from app import db
+from app.abs_client import build_abs_index, find_abs_item
 from app.audible import ProductInfo
 
 T0 = "2026-12-25T00:00:00Z"
@@ -174,6 +175,77 @@ def test_meta_roundtrip(conn) -> None:
     assert db.meta_get(conn, "unknown") == ""
     db.meta_set(conn, "last_digest_at", T0)
     assert db.all_meta(conn)["last_digest_at"] == T0
+
+
+def test_abs_index_snapshot_roundtrip(conn) -> None:
+    index = build_abs_index(
+        [
+            {
+                "id": "abs-1",
+                "media": {
+                    "metadata": {
+                        "asin": "B0TEST0001",
+                        "title": "Primal Hunter 12",
+                        "authors": [{"name": "Zogarth"}],
+                    }
+                },
+            },
+            {
+                "id": "abs-2",
+                "media": {"metadata": {"title": "Title Match", "authorName": "Alice Author"}},
+            },
+        ]
+    )
+    db.replace_abs_index(conn, index, T0)
+    loaded = db.load_abs_index(conn)
+    assert loaded.by_asin == {"B0TEST0001": "abs-1"}
+    assert find_abs_item(loaded, asin="B0TEST0001", title="Other", authors=[]) == "abs-1"
+    assert find_abs_item(loaded, asin="", title="Title Match", authors=["Alice Author"]) == "abs-2"
+
+    db.replace_abs_index(conn, build_abs_index([]), "2026-12-26T00:00:00Z")
+    empty = db.load_abs_index(conn)
+    assert empty.by_asin == {} and empty.items == ()
+
+
+def test_release_due_preorders_marks_once_and_skips_ignored(conn) -> None:
+    watch_id = seed_watch_and_title(conn)
+    assert db.pending_released_titles(conn) == []
+    assert db.release_due_preorders(conn, "2027-02-28", T0) == 0
+    row = db.get_title(conn, "B0TEST0001")
+    assert row["is_preorder"] == 1 and row["released_at"] is None
+
+    assert db.release_due_preorders(conn, "2027-03-01", T0) == 1
+    row = db.get_title(conn, "B0TEST0001")
+    assert row["is_preorder"] == 0
+    assert row["released_at"] == T0
+    assert row["released_notified_at"] is None
+    pending = db.pending_released_titles(conn)
+    assert [item["asin"] for item in pending] == ["B0TEST0001"]
+
+    db.mark_notified(conn, "2026-12-25T01:00:00Z")
+    db.mark_released_notified(conn, "2026-12-25T01:00:00Z")
+    assert db.pending_released_titles(conn) == []
+    assert db.get_title(conn, "B0TEST0001")["released_notified_at"] == "2026-12-25T01:00:00Z"
+
+    # Present or ignored titles drop the preorder flag without a new-availability alert.
+    second_watch = db.create_watch(
+        conn, kind="author", name="A", asin=None, region="de", languages="german", now=T0
+    )
+    ignored = info("B0TEST0002")
+    db.insert_title(
+        conn,
+        ignored,
+        watch_id=second_watch,
+        state="new",
+        abs_item_id=None,
+        notified_at=None,
+        now=T0,
+    )
+    assert db.ignore_title(conn, "B0TEST0002", "alice", T0) is True
+    assert db.release_due_preorders(conn, "2027-03-01", T0) == 0
+    ignored_row = db.get_title(conn, "B0TEST0002")
+    assert ignored_row["is_preorder"] == 0 and ignored_row["released_at"] is None
+    assert watch_id != second_watch
 
 
 def test_title_order_prefers_release_date_desc(conn) -> None:

@@ -41,6 +41,7 @@ class ScanReport:
     watches_scanned: int = 0
     watches_failed: int = 0
     titles_new: int = 0
+    titles_released: int = 0
     titles_arrived: int = 0
     digest_sent: bool = False
     error_mail_sent: bool = False
@@ -52,6 +53,7 @@ class ScanReport:
             f"watches scanned: {self.watches_scanned}",
             f"watch failures: {self.watches_failed}",
             f"new titles: {self.titles_new}",
+            f"released: {self.titles_released}",
             f"arrived: {self.titles_arrived}",
             f"digest sent: {'yes' if self.digest_sent else 'no'}",
         ]
@@ -193,21 +195,25 @@ def _send_push(
     conn: Any,
     settings: Settings,
     pending_new: list[Any],
+    pending_released: list[Any],
     pending_arrived: list[Any],
     now_iso: str,
 ) -> None:
     if not (settings.ntfy_enabled and settings.ntfy_url and settings.ntfy_topic):
         return
-    if not pending_new and not pending_arrived:
+    if not pending_new and not pending_released and not pending_arrived:
         return
     lines: list[str] = []
     if pending_new:
         count = len(pending_new)
         lines.append(f"{count} new title{'s' if count != 1 else ''}")
+    if pending_released:
+        count = len(pending_released)
+        lines.append(f"{count} title{'s' if count != 1 else ''} now available")
     if pending_arrived:
         count = len(pending_arrived)
         lines.append(f"{count} title{'s' if count != 1 else ''} arrived in Audiobookshelf")
-    titles = [str(row["title"]) for row in [*pending_new, *pending_arrived][:5]]
+    titles = [str(row["title"]) for row in [*pending_new, *pending_released, *pending_arrived][:5]]
     if titles:
         lines.append("")
         lines.extend(f"- {title}" for title in titles)
@@ -289,6 +295,7 @@ def _execute_scan(
                 return report
             db.meta_set(conn, "abs_library_id", str(library.get("id") or ""))
             db.meta_set(conn, "abs_library_name", str(library.get("name") or ""))
+            db.replace_abs_index(conn, abs_index, now_iso)
 
         known = db.known_asins(conn)
         watches = db.list_watches(conn)
@@ -378,34 +385,42 @@ def _execute_scan(
                 if item_id and db.mark_present(conn, str(row["asin"]), item_id, now_iso):
                     report.titles_arrived += 1
 
+        report.titles_released = db.release_due_preorders(conn, today.isoformat(), now_iso)
+
         pending_new = db.pending_new_titles(conn)
+        pending_released = db.pending_released_titles(conn)
         pending_arrived = db.pending_arrived_titles(conn)
-        if pending_new or pending_arrived:
+        if pending_new or pending_released or pending_arrived:
             if mailer.configured:
                 try:
                     mailer.send(
-                        format_digest_subject(len(pending_new), len(pending_arrived)),
+                        format_digest_subject(
+                            len(pending_new), len(pending_arrived), len(pending_released)
+                        ),
                         format_digest_body(
                             [_title_dict(row) for row in pending_new],
                             [_title_dict(row) for row in pending_arrived],
                             settings.public_url,
+                            released_titles=[_title_dict(row) for row in pending_released],
                         ),
                     )
                 except MailError as exc:
                     _note_mail_error(conn, report, exc)
                 else:
                     db.mark_notified(conn, now_iso)
+                    db.mark_released_notified(conn, now_iso)
                     db.meta_set(conn, "last_digest_at", now_iso)
                     report.digest_sent = True
                     _clear_mail_error(conn)
             else:
                 logger.warning(
-                    "SMTP is not configured; %d new and %d arrived titles are waiting"
-                    " for the next digest",
+                    "SMTP is not configured; %d new, %d now available and %d arrived titles"
+                    " are waiting for the next digest",
                     len(pending_new),
+                    len(pending_released),
                     len(pending_arrived),
                 )
-        _send_push(conn, settings, pending_new, pending_arrived, now_iso)
+        _send_push(conn, settings, pending_new, pending_released, pending_arrived, now_iso)
 
         if error_entries:
             _send_error_mail(conn, settings, report, mailer, error_entries)

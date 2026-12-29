@@ -51,6 +51,7 @@ class Settings(BaseSettings):
     catalog_cache_seconds: int = 900
 
     abs_base_url: str = ""
+    abs_public_url: str = ""
     abs_api_key: str = ""
     abs_library: str = ""
 
@@ -90,7 +91,7 @@ class Settings(BaseSettings):
             raise ValueError("SECRET_KEY must be at least 16 characters")
         return value
 
-    @field_validator("public_url", "abs_base_url", "oidc_issuer", "ntfy_url")
+    @field_validator("public_url", "abs_base_url", "abs_public_url", "oidc_issuer", "ntfy_url")
     @classmethod
     def _strip_trailing_slash(cls, value: str) -> str:
         return value.strip().rstrip("/")
@@ -147,6 +148,11 @@ class Settings(BaseSettings):
     @property
     def abs_configured(self) -> bool:
         return bool(self.abs_base_url or self.abs_api_key)
+
+    @property
+    def abs_link_base_url(self) -> str:
+        """Browser-facing Audiobookshelf base URL for links to items."""
+        return (self.abs_public_url or self.abs_base_url).rstrip("/")
 
     @property
     def mail_recipients(self) -> list[str]:

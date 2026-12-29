@@ -134,6 +134,11 @@ def test_digest_subject_pluralization() -> None:
         "Audiobook watchlist: 2 new titles, 1 title arrived in Audiobookshelf"
     )
     assert format_digest_subject(0, 0) == "Audiobook watchlist digest"
+    assert format_digest_subject(0, 0, 1) == "Audiobook watchlist: 1 title now available"
+    assert format_digest_subject(1, 1, 2) == (
+        "Audiobook watchlist: 1 new title, 2 titles now available,"
+        " 1 title arrived in Audiobookshelf"
+    )
 
 
 def test_digest_body_contains_details_and_links() -> None:
@@ -158,6 +163,21 @@ def test_watchlist_link_falls_back_to_home_without_asin() -> None:
     body = format_digest_body([sample_title(asin=None)], [], "https://watchlist.example.com")
     assert "Watchlist: https://watchlist.example.com/\n" in body
     assert "/titles/" not in body
+
+
+def test_digest_body_reports_now_available_titles() -> None:
+    released = sample_title(title="Released Book", release_date="2027-03-01", is_preorder=False)
+    body = format_digest_body(
+        [],
+        [],
+        "https://watchlist.example.com",
+        released_titles=[released],
+    )
+    assert "New titles (" not in body
+    assert "Now available (1)" in body
+    assert "- Released Book" in body
+    assert "Release: 2027-03-01 | Language: german" in body
+    assert "Arrived in Audiobookshelf (" not in body
 
 
 def test_error_mail_format() -> None:

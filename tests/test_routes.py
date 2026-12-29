@@ -4,6 +4,7 @@ from datetime import UTC, date
 from typing import Any
 
 from app import catalog, db
+from app.abs_client import build_abs_index
 from app.audible import AudibleError, parse_product
 from app.config import Settings
 from app.main import next_scan_datetime
@@ -204,6 +205,7 @@ def test_new_page_shows_grid_and_empty_state(settings: Settings) -> None:
         assert "Zogarth" in page.text
         assert "Preorder · 1 Mar 2027" in page.text
         assert "Preorder" in page.text
+        assert "badge-preorder" in page.text
         assert "badge-new" not in page.text
 
 
@@ -262,10 +264,92 @@ def test_title_detail_shows_product_facts_and_actions(settings: Settings) -> Non
         assert "Open in Audiobookshelf" in present.text
         assert "https://abs.example.com/item/abs-42" in present.text
         assert "Available in Audiobookshelf" in present.text
+        assert "In Audiobookshelf" in present.text
         assert 'action="/titles/B0TEST0002/reserve"' not in present.text
 
         missing = client.get("/titles/B0MISSING1")
         assert missing.status_code == 404
+
+
+def test_abs_public_url_is_used_for_browser_links(settings: Settings) -> None:
+    active = settings.model_copy(
+        update={
+            "abs_base_url": "http://audiobookshelf:80",
+            "abs_public_url": "https://books.example.com/",
+        }
+    )
+    with client_for(active, user="alice", csrf="tok") as client:
+        watch_id = make_watch(active)
+        make_title(
+            active,
+            "B0TEST0001",
+            watch_id=watch_id,
+            state="present",
+            title="Present Book",
+            abs_item_id="abs-42",
+        )
+        page = client.get("/titles/B0TEST0001")
+        assert "https://books.example.com/item/abs-42" in page.text
+        assert "http://audiobookshelf:80/item/abs-42" not in page.text
+        cards = client.get("/lists")
+        assert "In Audiobookshelf" in cards.text
+        assert "badge-present" in cards.text
+
+
+def test_catalogue_abs_matches_are_marked_and_preorders_show_badge(settings: Settings) -> None:
+    active = settings.model_copy(
+        update={
+            "abs_base_url": "https://abs.example.com",
+            "abs_public_url": "https://books.example.com",
+        }
+    )
+    remote = catalog_product("B0CAT00001", "Catalogue In Library", authors=("Zogarth",))
+    preorder = catalog_product(
+        "B0CAT00002", "Catalogue Preorder", authors=("Zogarth",), release="2099-01-01"
+    )
+    fake = FakeCatalog(
+        author_results={"Zogarth": [remote, preorder]},
+        details={"B0CAT00001": remote},
+    )
+    with client_for(
+        active, user="alice", csrf="tok", audible_factory=lambda _settings: fake
+    ) as client:
+        conn = db.connect(active.database_path)
+        try:
+            db.replace_abs_index(
+                conn,
+                build_abs_index(
+                    [
+                        {
+                            "id": "abs-cat-1",
+                            "media": {
+                                "metadata": {
+                                    "asin": "B0CAT00001",
+                                    "title": "Catalogue In Library",
+                                    "authorName": "Zogarth",
+                                }
+                            },
+                        }
+                    ]
+                ),
+                T0,
+            )
+        finally:
+            conn.close()
+
+        page = client.get("/authors/Zogarth")
+        assert page.status_code == 200
+        assert "Catalogue In Library" in page.text
+        assert "Catalogue Preorder" in page.text
+        assert "badge-present" in page.text
+        assert "badge-preorder" in page.text
+        assert "In Audiobookshelf" in page.text
+
+        detail = client.get("/titles/B0CAT00001")
+        assert detail.status_code == 200
+        assert "In Audiobookshelf" in detail.text
+        assert "Open in Audiobookshelf" in detail.text
+        assert "https://books.example.com/item/abs-cat-1" in detail.text
 
 
 def test_title_detail_actions_depend_on_reserver(settings: Settings) -> None:

@@ -250,6 +250,12 @@ def test_title_already_in_abs_is_present_without_digest(tmp_path, settings: Sett
     assert row["abs_item_id"] == "abs-1"
     assert row["notified_at"] == "2026-12-25T06:30:00Z"
     assert fake.search_calls == [(0, None, "Primal Hunter", None)]
+    conn = db.connect(settings.database_path)
+    try:
+        snapshot = db.load_abs_index(conn)
+    finally:
+        conn.close()
+    assert snapshot.by_asin == {"B0TEST0001": "abs-1"}
 
 
 def test_narrator_watch_filters_by_narrator_name_and_language(tmp_path, settings: Settings) -> None:
@@ -344,6 +350,54 @@ def test_second_scan_reconciles_arrival_once(tmp_path, settings: Settings) -> No
     assert third.titles_new == 0 and third.titles_arrived == 0
     assert third.digest_sent is False
     assert len(mailer.sent) == 2
+
+
+def test_preorder_release_notifies_once_via_mail_and_push(
+    tmp_path, settings: Settings, monkeypatch
+) -> None:
+    db.init_db(settings.database_path)
+    add_watch(settings, languages="german,english")
+    item = product("B0PRE00001", "Preorder Book", "Agatha Christie", release="2026-12-26")
+    fake = FakeAudible([[item]], {item["asin"]: item})
+    mailer = FakeMailer()
+    pushed: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        "app.scanner.send_ntfy",
+        lambda settings_arg, title, message: pushed.append((title, message)),
+    )
+    ntfy_settings = settings.model_copy(
+        update={
+            "ntfy_enabled": True,
+            "ntfy_url": "https://ntfy.example",
+            "ntfy_topic": "watchlist",
+        }
+    )
+
+    first = run_scan(ntfy_settings, now=T1, audible_factory=lambda region: fake, mailer=mailer)
+    assert first.titles_new == 1 and first.titles_released == 0
+    row = fetch_title(settings, "B0PRE00001")
+    assert row["is_preorder"] == 1 and row["released_at"] is None
+    assert len(pushed) == 1
+    assert "1 new title" in pushed[0][1]
+
+    second = run_scan(ntfy_settings, now=T2, audible_factory=lambda region: fake, mailer=mailer)
+    assert second.titles_new == 0
+    assert second.titles_released == 1
+    assert second.digest_sent is True
+    assert len(mailer.sent) == 2
+    assert mailer.sent[1][0] == "Audiobook watchlist: 1 title now available"
+    assert "Now available (1)" in mailer.sent[1][1]
+    assert "Preorder Book" in mailer.sent[1][1]
+    row = fetch_title(settings, "B0PRE00001")
+    assert row["is_preorder"] == 0
+    assert row["released_at"] == "2026-12-26T06:30:00Z"
+    assert row["released_notified_at"] == "2026-12-26T06:30:00Z"
+    assert "1 title now available" in pushed[1][1]
+
+    third = run_scan(ntfy_settings, now=T3, audible_factory=lambda region: fake, mailer=mailer)
+    assert third.titles_released == 0 and third.digest_sent is False
+    assert len(mailer.sent) == 2
+    assert len(pushed) == 2
 
 
 def test_bought_title_is_reconciled_by_title_and_author_fallback(

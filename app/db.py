@@ -7,6 +7,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .abs_client import AbsIndex, AbsItemSummary
+
 if TYPE_CHECKING:
     from .audible import ProductInfo
     from .config import Settings
@@ -65,6 +67,16 @@ CREATE TABLE IF NOT EXISTS titles (
 CREATE INDEX IF NOT EXISTS idx_titles_state ON titles(state);
 CREATE INDEX IF NOT EXISTS idx_titles_watch ON titles(watch_id);
 
+CREATE TABLE IF NOT EXISTS abs_items (
+    item_id TEXT PRIMARY KEY,
+    asin TEXT,
+    norm_title TEXT NOT NULL DEFAULT '',
+    norm_authors TEXT NOT NULL DEFAULT '[]',
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_abs_items_asin ON abs_items(asin);
+
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -110,6 +122,8 @@ _TITLE_ADDITIONS: dict[str, str] = {
     "runtime_length_min": "INTEGER",
     "publisher": "TEXT",
     "description": "TEXT",
+    "released_at": "TEXT",
+    "released_notified_at": "TEXT",
 }
 
 
@@ -378,6 +392,60 @@ def titles_to_reconcile(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     )
 
 
+def replace_abs_index(conn: sqlite3.Connection, index: AbsIndex, now: str) -> None:
+    """Replace the stored Audiobookshelf library snapshot with ``index``."""
+    asin_by_item: dict[str, str] = {}
+    for asin, item_id in index.by_asin.items():
+        if item_id and asin:
+            asin_by_item.setdefault(str(item_id), str(asin).upper())
+    rows: dict[str, list[Any]] = {}
+    for item_id, asin in asin_by_item.items():
+        rows[item_id] = [asin, "", "[]", now]
+    for summary in index.items:
+        entry = rows.setdefault(summary.item_id, [None, "", "[]", now])
+        entry[1] = summary.norm_title
+        entry[2] = json.dumps(list(summary.norm_authors))
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("DELETE FROM abs_items")
+        conn.executemany(
+            "INSERT INTO abs_items (item_id, asin, norm_title, norm_authors, updated_at)"
+            " VALUES (?, ?, ?, ?, ?)",
+            [
+                (item_id, values[0], values[1], values[2], values[3])
+                for item_id, values in rows.items()
+            ],
+        )
+        conn.execute("COMMIT")
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def load_abs_index(conn: sqlite3.Connection) -> AbsIndex:
+    """Load the last stored Audiobookshelf library snapshot."""
+    by_asin: dict[str, str] = {}
+    summaries: list[AbsItemSummary] = []
+    for row in conn.execute(
+        "SELECT item_id, asin, norm_title, norm_authors FROM abs_items"
+    ).fetchall():
+        item_id = str(row["item_id"])
+        asin = str(row["asin"] or "").strip().upper()
+        if asin:
+            by_asin[asin] = item_id
+        norm_title = str(row["norm_title"] or "")
+        if not norm_title:
+            continue
+        try:
+            authors = json.loads(str(row["norm_authors"] or "[]"))
+        except ValueError:
+            authors = []
+        names = tuple(str(name) for name in (authors if isinstance(authors, list) else []) if name)
+        summaries.append(AbsItemSummary(norm_title, names, item_id))
+    return AbsIndex(by_asin=by_asin, items=tuple(summaries))
+
+
 def reserve_title(conn: sqlite3.Connection, asin: str, username: str, now: str) -> ReserveResult:
     cur = conn.execute(
         "UPDATE titles SET state = 'reserved', reserved_by = ?, reserved_at = ?, updated_at = ?"
@@ -455,6 +523,49 @@ def pending_new_titles(conn: sqlite3.Connection) -> list[sqlite3.Row]:
             "SELECT * FROM titles WHERE state = 'new' AND notified_at IS NULL"
             " ORDER BY release_date, title"
         ).fetchall()
+    )
+
+
+def release_due_preorders(conn: sqlite3.Connection, today: str, now: str) -> int:
+    """Clear the preorder flag on titles released on or before ``today``.
+
+    Titles still in the buying flow get a ``released_at`` marker so the next digest
+    reports them once as newly available. Returns the number of such titles.
+    """
+    cur = conn.execute(
+        "UPDATE titles SET is_preorder = 0, released_at = ?, updated_at = ?"
+        " WHERE is_preorder = 1 AND release_date IS NOT NULL AND release_date != ''"
+        " AND substr(release_date, 1, 10) <= ?"
+        " AND state IN ('new', 'reserved', 'bought')",
+        (now, now, today),
+    )
+    released = cur.rowcount
+    conn.execute(
+        "UPDATE titles SET is_preorder = 0, updated_at = ?"
+        " WHERE is_preorder = 1 AND release_date IS NOT NULL AND release_date != ''"
+        " AND substr(release_date, 1, 10) <= ?",
+        (now, today),
+    )
+    return int(released)
+
+
+def pending_released_titles(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return list(
+        conn.execute(
+            "SELECT * FROM titles WHERE released_at IS NOT NULL"
+            " AND released_notified_at IS NULL"
+            " AND state IN ('new', 'reserved', 'bought')"
+            " ORDER BY released_at, title"
+        ).fetchall()
+    )
+
+
+def mark_released_notified(conn: sqlite3.Connection, now: str) -> None:
+    conn.execute(
+        "UPDATE titles SET released_notified_at = ?"
+        " WHERE released_at IS NOT NULL AND released_notified_at IS NULL"
+        " AND state IN ('new', 'reserved', 'bought')",
+        (now,),
     )
 
 

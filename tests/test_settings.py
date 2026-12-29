@@ -204,6 +204,7 @@ def test_abs_and_secret_settings_roundtrip(settings: Settings) -> None:
             data={
                 "csrf": "tok",
                 "abs_base_url": "https://abs.example.com/",
+                "abs_public_url": "https://books.example.com/",
                 "abs_api_key": "super-secret-key",
                 "abs_library": "Books",
                 "next": "/settings",
@@ -214,10 +215,12 @@ def test_abs_and_secret_settings_roundtrip(settings: Settings) -> None:
         assert "super-secret-key" not in saved.text
         assert 'API key <span class="muted">(configured)</span>' in saved.text
         assert meta(settings, "setting.abs_base_url") == "https://abs.example.com"
+        assert meta(settings, "setting.abs_public_url") == "https://books.example.com"
         assert meta(settings, "setting.abs_api_key") == "super-secret-key"
         assert meta(settings, "setting.abs_library") == "Books"
         active = effective(settings)
         assert active.abs_base_url == "https://abs.example.com"
+        assert active.abs_public_url == "https://books.example.com"
         assert active.abs_api_key == "super-secret-key"
         assert active.abs_library == "Books"
 

@@ -18,6 +18,11 @@
     {% endif %}
     <h1>{{ title.title }}</h1>
     {% if title.subtitle %}<p class="subtitle">{{ title.subtitle }}</p>{% endif %}
+    {% if title.in_abs %}
+    <p class="detail-badges">
+      <span class="badge badge-present">{{ t('In Audiobookshelf') }}</span>
+    </p>
+    {% endif %}
     {% if title.authors %}
     <p class="authors">{{ t('By') }}
       {% for author in title.authors %}

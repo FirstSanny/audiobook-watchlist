@@ -20,6 +20,12 @@ It does not download anything. It reports new titles and tracks the path from
   and description.
 - Matches titles against an Audiobookshelf library by `media.metadata.asin`,
   falling back to normalized title plus author.
+- Marks titles found in Audiobookshelf on cover grids and detail pages and links
+  them to the Audiobookshelf item using `ABS_PUBLIC_URL` (falling back to
+  `ABS_BASE_URL`).
+- Marks preorders on cover grids and clears the preorder flag on the release
+  date; newly available titles trigger the same digest mail and ntfy push as new
+  and arrived titles.
 - Sends one plain-text digest email when there are new titles or titles that
   arrived in Audiobookshelf. It sends no mail when nothing changed. Optional ntfy
   push notifications cover the same events.
@@ -140,7 +146,7 @@ Only admins see the **Settings** navigation link and can open `/settings`;
 other users get `403`. The page manages:
 
 - Users and roles (the last admin cannot be demoted).
-- Audiobookshelf URL, API key and library.
+- Audiobookshelf URL, public browser URL, API key and library.
 - SMTP host, port, user, password, sender and recipients.
 - ntfy push (enabled, URL, topic, token) with a **Send test push** button.
 - Audible defaults, maximum catalogue pages and scan time/timezone. The scan
@@ -229,7 +235,8 @@ All settings come from environment variables. Copy `.env.example` and adjust it.
 | `AUDIBLE_TIMEOUT` | `15.0` | no | HTTP timeout in seconds for Audible requests. |
 | `AUDIBLE_RETRY_BACKOFF` | `1.0` | no | Base seconds for exponential backoff; up to 3 attempts for network errors, 429 and 5xx. |
 | `CATALOG_CACHE_SECONDS` | `900` | no | In-memory TTL in seconds for live catalogue lookups (New on Audible, Discover, author/narrator/series pages and catalogue title details). Set to `0` to disable caching. |
-| `ABS_BASE_URL` | empty | no | Audiobookshelf base URL, for example `https://audiobookshelf.example.com`. Matching is disabled unless both this and `ABS_API_KEY` are set. |
+| `ABS_BASE_URL` | empty | no | Audiobookshelf base URL used by the app for API calls, for example `http://audiobookshelf:80` inside Docker or `https://audiobookshelf.example.com`. Matching is disabled unless both this and `ABS_API_KEY` are set. |
+| `ABS_PUBLIC_URL` | empty | no | Browser-facing Audiobookshelf URL used for "Open in Audiobookshelf" links, for example `https://books.example.com`. Falls back to `ABS_BASE_URL` when empty. Set this when `ABS_BASE_URL` is an internal Docker address. |
 | `ABS_API_KEY` | empty | no | Audiobookshelf API key with read access to the library. |
 | `ABS_LIBRARY` | empty | no | Library name or id. Empty selects the first book library returned by `/api/libraries`. |
 | `SMTP_HOST` | empty | no | SMTP host. Mail is disabled unless this, `SMTP_FROM` and `MAIL_TO` are set. |
@@ -317,14 +324,17 @@ Each run:
 3. Fetches details for ASINs not seen before and stores them as `present` when
    they already exist in Audiobookshelf, otherwise as `new`.
 4. Reconciles `new`, `reserved` and `bought` titles against Audiobookshelf and
-   records arrivals.
-5. Sends one digest email for pending `new` titles and pending arrivals, then
-   marks them notified. If SMTP fails, titles stay pending and the error is
-   shown on the page; the next successful run sends the digest. When ntfy push
-   is enabled and configured, a short push with counts and up to five titles is
-   sent as well; push failures are recorded as `last_push_error` and never abort
-   the scan.
-6. Sends an error email when a watch reaches `FAILURE_ALERT_AFTER` consecutive
+   records arrivals. The Audiobookshelf library snapshot is stored in the
+   database for cover-grid and detail-page markers.
+5. Clears the preorder flag on titles whose release date has arrived and queues
+   them once as "Now available" for the digest and push.
+6. Sends one digest email for pending `new`, newly available and pending arrival
+   titles, then marks them notified. If SMTP fails, titles stay pending and the
+   error is shown on the page; the next successful run sends the digest. When
+   ntfy push is enabled and configured, a short push with counts and up to five
+   titles is sent as well; push failures are recorded as `last_push_error` and
+   never abort the scan.
+7. Sends an error email when a watch reaches `FAILURE_ALERT_AFTER` consecutive
    failures, or when the scan itself fails that many runs in a row.
 
 The database is SQLite in WAL mode. An interrupted scan simply leaves
