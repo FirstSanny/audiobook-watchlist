@@ -2239,6 +2239,61 @@ def create_app(
             conn.close()
         return RedirectResponse(target, status_code=303)
 
+    @app.post("/titles/{asin}/track")
+    async def track_title(request: Request, asin: str) -> RedirectResponse:
+        form = await _read_form_and_csrf(request)
+        asin_key = asin.strip().upper()
+        if not _ASIN_RE.fullmatch(asin_key):
+            raise HTTPException(status_code=404, detail="Title not found")
+        conn = db.connect(settings.database_path)
+        try:
+            if db.get_title(conn, asin_key) is not None:
+                _flash(request, "Title is already on your watchlist.", "warning")
+                return _redirect_back(form, f"/titles/{asin_key}")
+            active = db.effective_settings(conn, settings)
+        finally:
+            conn.close()
+        info = catalog.product_by_asin(active, asin_key, **_catalog_params(request))
+        if info is None:
+            _flash(
+                request,
+                "Could not load the title from the Audible catalogue.",
+                "error",
+            )
+            return _redirect_back(form, f"/titles/{asin_key}")
+        conn = db.connect(settings.database_path)
+        try:
+            abs_index = db.load_abs_index(conn)
+            abs_item_id = find_abs_item(
+                abs_index,
+                asin=info.asin,
+                title=info.title,
+                authors=info.authors,
+            )
+            now = db.utc_now_iso()
+            watch_id = db.get_or_create_manual_watch(
+                conn,
+                region=active.audible_region,
+                languages=active.audible_languages,
+                now=now,
+            )
+            inserted = db.insert_title(
+                conn,
+                info,
+                watch_id=watch_id,
+                state="present" if abs_item_id else "new",
+                abs_item_id=abs_item_id,
+                notified_at=now if abs_item_id else None,
+                now=now,
+            )
+        finally:
+            conn.close()
+        if inserted:
+            _flash(request, "Title added to your watchlist.")
+        else:
+            _flash(request, "Title is already on your watchlist.", "warning")
+        return _redirect_back(form, f"/titles/{asin_key}")
+
     @app.post("/titles/{asin}/reserve")
     async def reserve_title(request: Request, asin: str) -> RedirectResponse:
         form = await _read_form_and_csrf(request)

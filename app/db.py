@@ -18,7 +18,7 @@ VALID_STATES = ("new", "reserved", "bought", "present", "ignored")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS watches (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    kind TEXT NOT NULL CHECK (kind IN ('author', 'series', 'narrator')),
+    kind TEXT NOT NULL CHECK (kind IN ('author', 'series', 'narrator', 'manual')),
     name TEXT NOT NULL,
     asin TEXT,
     region TEXT NOT NULL,
@@ -150,7 +150,7 @@ def _ensure_user_columns(conn: sqlite3.Connection) -> None:
 _WATCH_TABLE_REBUILD = """
 CREATE TABLE watches_new (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    kind TEXT NOT NULL CHECK (kind IN ('author', 'series', 'narrator')),
+    kind TEXT NOT NULL CHECK (kind IN ('author', 'series', 'narrator', 'manual')),
     name TEXT NOT NULL,
     asin TEXT,
     region TEXT NOT NULL,
@@ -165,13 +165,14 @@ CREATE TABLE watches_new (
 
 
 def _ensure_watch_kinds(conn: sqlite3.Connection) -> None:
-    """Rebuild old watches tables whose CHECK constraint lacks 'narrator'."""
+    """Rebuild old watches tables whose CHECK constraint lacks narrator/manual."""
     row = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'watches'"
     ).fetchone()
     if row is None:
         return
-    if "narrator" in str(row["sql"] or "").lower():
+    table_sql = str(row["sql"] or "").lower()
+    if "narrator" in table_sql and "manual" in table_sql:
         return
     # DROP TABLE would cascade into titles while foreign keys are enabled.
     conn.execute("PRAGMA foreign_keys = OFF")
@@ -240,8 +241,28 @@ def get_watch(conn: sqlite3.Connection, watch_id: int) -> sqlite3.Row | None:
     return conn.execute("SELECT * FROM watches WHERE id = ?", (watch_id,)).fetchone()
 
 
-def list_watches(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    return list(conn.execute("SELECT * FROM watches ORDER BY id").fetchall())
+def list_watches(conn: sqlite3.Connection, *, include_manual: bool = False) -> list[sqlite3.Row]:
+    if include_manual:
+        return list(conn.execute("SELECT * FROM watches ORDER BY id").fetchall())
+    return list(conn.execute("SELECT * FROM watches WHERE kind != 'manual' ORDER BY id").fetchall())
+
+
+def get_or_create_manual_watch(
+    conn: sqlite3.Connection, *, region: str, languages: str, now: str
+) -> int:
+    row = conn.execute(
+        "SELECT id FROM watches WHERE kind = 'manual' ORDER BY id LIMIT 1"
+    ).fetchone()
+    if row is not None:
+        return int(row["id"])
+    cur = conn.execute(
+        "INSERT INTO watches (kind, name, asin, region, languages, active, created_at)"
+        " VALUES ('manual', 'Manual', NULL, ?, ?, 0, ?)",
+        (region, languages, now),
+    )
+    if cur.lastrowid is None:
+        raise RuntimeError("manual watch insert returned no row id")
+    return int(cur.lastrowid)
 
 
 def find_watch(
@@ -260,7 +281,10 @@ def find_watch(
 
 
 def set_watch_active(conn: sqlite3.Connection, watch_id: int, active: bool) -> bool:
-    cur = conn.execute("UPDATE watches SET active = ? WHERE id = ?", (int(active), watch_id))
+    cur = conn.execute(
+        "UPDATE watches SET active = ? WHERE id = ? AND kind != 'manual'",
+        (int(active), watch_id),
+    )
     return cur.rowcount == 1
 
 
@@ -275,14 +299,15 @@ def update_watch(
     languages: str,
 ) -> bool:
     cur = conn.execute(
-        "UPDATE watches SET kind = ?, name = ?, asin = ?, region = ?, languages = ? WHERE id = ?",
+        "UPDATE watches SET kind = ?, name = ?, asin = ?, region = ?, languages = ?"
+        " WHERE id = ? AND kind != 'manual'",
         (kind, name, asin, region, languages, watch_id),
     )
     return cur.rowcount == 1
 
 
 def delete_watch(conn: sqlite3.Connection, watch_id: int) -> bool:
-    cur = conn.execute("DELETE FROM watches WHERE id = ?", (watch_id,))
+    cur = conn.execute("DELETE FROM watches WHERE id = ? AND kind != 'manual'", (watch_id,))
     return cur.rowcount == 1
 
 

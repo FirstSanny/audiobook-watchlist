@@ -69,6 +69,12 @@ TRANSLATIONS: dict[str, str] = {
         "Aus dem Audible-Katalog – nicht durch eine Überwachung erfasst."
     ),
     "Find more in Discover": "Mehr in Entdecken finden",
+    "Add to watchlist": "Zur Watchlist hinzufügen",
+    "Title added to your watchlist.": "Titel zur Watchlist hinzugefügt.",
+    "Title is already on your watchlist.": "Titel ist bereits auf deiner Watchlist.",
+    "Could not load the title from the Audible catalogue.": (
+        "Titel konnte nicht aus dem Audible-Katalog geladen werden."
+    ),
     "Status": "Status",
     "reserved by {user}": "reserviert von {user}",
     "bought by {user}": "gekauft von {user}",

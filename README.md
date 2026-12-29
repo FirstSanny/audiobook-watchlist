@@ -53,6 +53,10 @@ It does not download anything. It reports new titles and tracks the path from
 - Merges live catalogue results into author, narrator and series pages, lets
   local tracked titles win by ASIN, and opens untracked ASINs as catalogue-only
   detail pages with links to their author, narrator and series pages.
+- Catalogue-only detail pages can add a title to the watchlist manually; it is
+  stored under a hidden manual watch (not shown under Watched, not scanned) and
+  then supports reserving, ignoring, buying, lists and Audiobookshelf matching
+  like any watched title.
 - Adds roles (`admin`/`user`) and an admin-only `/settings` page for users,
   Audiobookshelf, mail, ntfy push and Audible/scan settings.
 

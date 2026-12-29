@@ -268,9 +268,11 @@ def test_title_order_prefers_release_date_desc(conn) -> None:
     assert date.fromisoformat(db.list_titles(conn)[0]["release_date"]) > date(2026, 1, 1)
 
 
-def test_init_db_migrates_old_watches_table_to_allow_narrator(tmp_path) -> None:
+def test_init_db_migrates_old_watches_table_to_allow_narrator_and_manual(tmp_path) -> None:
     path = tmp_path / "old.db"
-    old_schema = db.SCHEMA.replace("('author', 'series', 'narrator')", "('author', 'series')")
+    old_schema = db.SCHEMA.replace(
+        "('author', 'series', 'narrator', 'manual')", "('author', 'series')"
+    )
     assert old_schema != db.SCHEMA
     raw = sqlite3.connect(path)
     try:
@@ -301,6 +303,7 @@ def test_init_db_migrates_old_watches_table_to_allow_narrator(tmp_path) -> None:
             ).fetchone()["sql"]
         )
         assert "'narrator'" in table_sql
+        assert "'manual'" in table_sql
         old = db.get_watch(conn, 5)
         assert old is not None
         assert old["name"] == "Zogarth"
@@ -323,6 +326,43 @@ def test_init_db_migrates_old_watches_table_to_allow_narrator(tmp_path) -> None:
         assert db.get_title(conn, "B0OLD00001") is None
     finally:
         conn.close()
+
+
+def test_manual_watch_is_hidden_and_protected(conn) -> None:
+    manual_id = db.get_or_create_manual_watch(conn, region="de", languages="german", now=T0)
+    second = db.get_or_create_manual_watch(conn, region="de", languages="german", now=T0)
+    assert second == manual_id
+    assert db.list_watches(conn) == []
+    all_watches = db.list_watches(conn, include_manual=True)
+    assert [(row["kind"], row["active"]) for row in all_watches] == [("manual", 0)]
+    assert db.set_watch_active(conn, manual_id, True) is False
+    assert (
+        db.update_watch(
+            conn,
+            manual_id,
+            kind="author",
+            name="Changed",
+            asin=None,
+            region="de",
+            languages="german",
+        )
+        is False
+    )
+    assert (
+        db.insert_title(
+            conn,
+            info("B0MAN00001"),
+            watch_id=manual_id,
+            state="new",
+            abs_item_id=None,
+            notified_at=None,
+            now=T0,
+        )
+        is True
+    )
+    assert db.reserve_title(conn, "B0MAN00001", "alice", T0).status == "reserved"
+    assert db.delete_watch(conn, manual_id) is False
+    assert db.get_title(conn, "B0MAN00001") is not None
 
 
 def test_find_watch_matches_kind_name_and_asin(conn) -> None:

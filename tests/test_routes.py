@@ -1433,9 +1433,113 @@ def test_catalogue_only_title_detail_and_unknown_asin_404(settings: Settings) ->
         assert 'action="/titles/B0CAT00001/ignore"' not in page.text
         assert "Reserve (I'll buy it)" not in page.text
         assert "status-panel" not in page.text
+        assert 'action="/titles/B0CAT00001/track"' in page.text
+        assert "Add to watchlist" in page.text
 
         missing = client.get("/titles/B0CAT99999")
         assert missing.status_code == 404
+
+
+def test_catalogue_title_can_be_added_to_watchlist_and_reserved(settings: Settings) -> None:
+    product = catalog_product(
+        "B0CAT00001",
+        "Catalogue Only",
+        authors=("Zogarth",),
+        narrators=("Felix Adler",),
+    )
+    fake = FakeCatalog(details={"B0CAT00001": product})
+    with client_for(
+        settings, user="alice", csrf="tok", audible_factory=lambda _settings: fake
+    ) as client:
+        tracked = client.post(
+            "/titles/B0CAT00001/track",
+            data={"csrf": "tok", "next": "/titles/B0CAT00001"},
+            follow_redirects=True,
+        )
+        assert "Title added to your watchlist." in tracked.text
+        assert "Reserve (I'll buy it)" in tracked.text
+        assert 'action="/titles/B0CAT00001/track"' not in tracked.text
+        assert 'action="/titles/B0CAT00001/reserve"' in tracked.text
+
+        conn = db.connect(settings.database_path)
+        try:
+            row = db.get_title(conn, "B0CAT00001")
+            assert row is not None
+            assert row["state"] == "new"
+            assert row["reserved_by"] is None
+            manual = [w for w in db.list_watches(conn, include_manual=True)]
+            assert len(manual) == 1 and manual[0]["kind"] == "manual"
+            assert manual[0]["active"] == 0
+            assert manual[0]["id"] == row["watch_id"]
+            assert db.list_watches(conn) == []
+        finally:
+            conn.close()
+
+        reserved = client.post(
+            "/titles/B0CAT00001/reserve",
+            data={"csrf": "tok", "next": "/titles/B0CAT00001"},
+            follow_redirects=True,
+        )
+        assert "Title reserved for you." in reserved.text
+        assert "reserved by alice" in reserved.text
+        lists = client.get("/lists")
+        assert "Catalogue Only" in lists.text
+        watched = client.get("/watched")
+        assert "Manual" not in watched.text
+
+        duplicate = client.post(
+            "/titles/B0CAT00001/track",
+            data={"csrf": "tok", "next": "/titles/B0CAT00001"},
+            follow_redirects=True,
+        )
+        assert "Title is already on your watchlist." in duplicate.text
+
+
+def test_manual_track_marks_title_present_when_in_abs(settings: Settings) -> None:
+    product = catalog_product("B0CAT00002", "Catalogue In Library", authors=("Zogarth",))
+    fake = FakeCatalog(details={"B0CAT00002": product})
+    with client_for(
+        settings, user="alice", csrf="tok", audible_factory=lambda _settings: fake
+    ) as client:
+        conn = db.connect(settings.database_path)
+        try:
+            db.replace_abs_index(
+                conn,
+                build_abs_index(
+                    [
+                        {
+                            "id": "abs-manual-1",
+                            "media": {
+                                "metadata": {
+                                    "asin": "B0CAT00002",
+                                    "title": "Catalogue In Library",
+                                    "authorName": "Zogarth",
+                                }
+                            },
+                        }
+                    ]
+                ),
+                T0,
+            )
+        finally:
+            conn.close()
+        page = client.post(
+            "/titles/B0CAT00002/track",
+            data={"csrf": "tok", "next": "/titles/B0CAT00002"},
+            follow_redirects=True,
+        )
+        assert "Title added to your watchlist." in page.text
+        assert "Available in Audiobookshelf" in page.text
+        assert 'action="/titles/B0CAT00002/reserve"' not in page.text
+        conn = db.connect(settings.database_path)
+        try:
+            row = db.get_title(conn, "B0CAT00002")
+            assert row is not None
+            assert row["state"] == "present"
+            assert row["abs_item_id"] == "abs-manual-1"
+            assert row["notified_at"] is not None
+        finally:
+            conn.close()
 
 
 def test_watch_creation_prevents_duplicates_and_accepts_narrator(settings: Settings) -> None:

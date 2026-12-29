@@ -71,7 +71,14 @@
     </div>
 
     {% if title.catalog %}
-    <p class="catalog-note">{{ t('From the Audible catalogue — not tracked by a watch.') }} <a href="/discover?q={{ title.title|urlencode }}">{{ t('Find more in Discover') }}</a></p>
+    <section class="catalog-track">
+      <p class="catalog-note">{{ t('From the Audible catalogue — not tracked by a watch.') }} <a href="/discover?q={{ title.title|urlencode }}">{{ t('Find more in Discover') }}</a></p>
+      <form method="post" action="/titles/{{ title.asin }}/track" class="inline-form">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="next" value="{{ next_path }}">
+        <button type="submit" class="button">{{ t('Add to watchlist') }}</button>
+      </form>
+    </section>
     {% else %}
     <section class="status-panel">
       <h2>{{ t('Status') }}</h2>
