@@ -126,6 +126,36 @@
   </form>
 </section>
 
+<section class="panel" id="llm">
+  <h2>{{ t('Recommendations (LLM)') }}</h2>
+  <p class="muted">{{ t('An OpenAI-compatible chat endpoint suggests titles for a free-text wish. It receives the listening history, the Audible category tree and real catalogue titles as candidates.') }}</p>
+  <form method="post" action="/settings/llm" class="settings-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="next" value="/settings">
+    <label class="checkbox"><input type="checkbox" name="llm_enabled" value="1" {% if s.llm_enabled %}checked{% endif %}> {{ t('Enable wish-based recommendations') }}</label>
+    <label>{{ t('Base URL') }}
+      <input type="url" name="llm_base_url" value="{{ s.llm_base_url }}" placeholder="https://llm.example.com/v1">
+    </label>
+    <label>{{ t('Model') }}
+      <input type="text" name="llm_model" value="{{ s.llm_model }}" placeholder="hermes-agent">
+    </label>
+    <label>{{ t('API key') }} <span class="muted">({{ t('configured') if llm_key_set else t('not set') }})</span>
+      <input type="password" name="llm_api_key" value="" autocomplete="new-password" placeholder="{{ t('Leave blank to keep the current key') }}">
+    </label>
+    <label class="checkbox"><input type="checkbox" name="clear_llm_api_key" value="1"> {{ t('Clear stored key') }}</label>
+    <label>{{ t('Timeout (seconds)') }}
+      <input type="number" name="llm_timeout" value="{{ s.llm_timeout }}" min="5" max="300" step="1">
+    </label>
+    <p class="hint">{{ t('OpenAI-compatible endpoint: the Hermes API server (http://<host>:8642/v1, model hermes-agent) or a LiteLLM proxy both work.') }}</p>
+    <button type="submit" class="button">{{ t('Save LLM settings') }}</button>
+  </form>
+  <form method="post" action="/settings/llm/test" class="inline-form test-push">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="next" value="/settings">
+    <button type="submit" class="button secondary">{{ t('Test connection') }}</button>
+  </form>
+</section>
+
 <section class="panel" id="audible">
   <h2>{{ t('Audible & scanning') }}</h2>
   <p class="muted">

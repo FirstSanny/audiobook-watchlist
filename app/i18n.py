@@ -426,6 +426,60 @@ TRANSLATIONS: dict[str, str] = {
     "Preorder · ": "Vorbestellung · ",
     "Releases ": "Erscheint ",
     "Released ": "Erschienen ",
+    # Recommendations
+    "Recommendations": "Empfehlungen",
+    "Recommendations (LLM)": "Empfehlungen (LLM)",
+    "Loading recommendations…": "Empfehlungen werden geladen…",
+    "What do you feel like listening to?": "Worauf hast du Lust zu hören?",
+    "e.g. fantasy with fights, but not too combat-heavy": (
+        "z. B. Fantasy mit Kampf, aber nicht zu kampflastig"
+    ),
+    "Get recommendations": "Empfehlungen holen",
+    "Describe what you feel like listening to. The model sees your listening history, the "
+    "Audible categories and real catalogue titles, and picks from those.": (
+        "Beschreibe, worauf du Lust hast. Das Modell sieht deinen Hörverlauf, die "
+        "Audible-Kategorien und echte Katalogtitel und wählt daraus aus."
+    ),
+    "Wish-based recommendations need an LLM connection.": (
+        "Wunsch-Empfehlungen brauchen eine LLM-Verbindung."
+    ),
+    "Connect one in Settings": "Verbinde eine in den Einstellungen",
+    "The LLM request failed: {error}": "Die LLM-Anfrage ist fehlgeschlagen: {error}",
+    "No catalogue titles matched your wish. Try a broader description.": (
+        "Keine Katalogtitel passen zu deinem Wunsch. Beschreibe es etwas allgemeiner."
+    ),
+    "The model did not pick any of the candidates. Try again or change the wish.": (
+        "Das Modell hat keinen der Kandidaten ausgewählt. Versuche es erneut oder ändere den "
+        "Wunsch."
+    ),
+    "Picked for you": "Für dich ausgewählt",
+    "For: {wish}": "Für: {wish}",
+    "Because you listened to {name}": "Weil du {name} gehört hast",
+    "More {genre}": "Mehr {genre}",
+    "Connect Audiobookshelf to personalise recommendations with your listening history.": (
+        "Verbinde Audiobookshelf, um Empfehlungen mit deinem Hörverlauf zu personalisieren."
+    ),
+    "An OpenAI-compatible chat endpoint suggests titles for a free-text wish. It receives the "
+    "listening history, the Audible category tree and real catalogue titles as candidates.": (
+        "Ein OpenAI-kompatibler Chat-Endpunkt schlägt Titel zu einem Freitext-Wunsch vor. Er "
+        "bekommt den Hörverlauf, den Audible-Kategoriebaum und echte Katalogtitel als "
+        "Kandidaten."
+    ),
+    "Enable wish-based recommendations": "Wunsch-Empfehlungen aktivieren",
+    "Model": "Modell",
+    "Timeout (seconds)": "Timeout (Sekunden)",
+    "OpenAI-compatible endpoint: the Hermes API server (http://<host>:8642/v1, model "
+    "hermes-agent) or a LiteLLM proxy both work.": (
+        "OpenAI-kompatibler Endpunkt: der Hermes-API-Server (http://<host>:8642/v1, Modell "
+        "hermes-agent) oder ein LiteLLM-Proxy funktionieren beide."
+    ),
+    "Save LLM settings": "LLM-Einstellungen speichern",
+    "Test connection": "Verbindung testen",
+    "Configure an LLM base URL and model first.": (
+        "Konfiguriere zuerst eine LLM-Basis-URL und ein Modell."
+    ),
+    "LLM test failed: {error}": "LLM-Test fehlgeschlagen: {error}",
+    "LLM connection works: {reply}": "LLM-Verbindung funktioniert: {reply}",
 }
 
 TRANSLATIONS_BY_LANGUAGE: dict[str, dict[str, str]] = {"de": TRANSLATIONS}

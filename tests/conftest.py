@@ -88,9 +88,15 @@ def client_for(
     email: str = "",
     audible_factory: Callable[[Settings], Any] | None = None,
     abs_factory: Callable[[Settings], Any] | None = None,
+    llm_factory: Callable[[Settings], Any] | None = None,
 ) -> Iterator[TestClient]:
     factory: Callable[[Settings], Any] = audible_factory or (lambda _settings: OfflineAudible())
-    app = create_app(settings, audible_factory=factory, abs_factory=abs_factory)
+    app = create_app(
+        settings,
+        audible_factory=factory,
+        abs_factory=abs_factory,
+        llm_factory=llm_factory,
+    )
     with TestClient(app) as client:
         if user is not None:
             data: dict[str, str] = {"user": user, "csrf": csrf}

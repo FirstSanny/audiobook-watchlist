@@ -83,6 +83,12 @@ class Settings(BaseSettings):
     ntfy_token: str = ""
     ntfy_enabled: bool = False
 
+    llm_enabled: bool = False
+    llm_base_url: str = ""
+    llm_model: str = ""
+    llm_api_key: str = ""
+    llm_timeout: float = 60.0
+
     @field_validator("secret_key")
     @classmethod
     def _secret_key_length(cls, value: str) -> str:
@@ -91,7 +97,9 @@ class Settings(BaseSettings):
             raise ValueError("SECRET_KEY must be at least 16 characters")
         return value
 
-    @field_validator("public_url", "abs_base_url", "abs_public_url", "oidc_issuer", "ntfy_url")
+    @field_validator(
+        "public_url", "abs_base_url", "abs_public_url", "oidc_issuer", "ntfy_url", "llm_base_url"
+    )
     @classmethod
     def _strip_trailing_slash(cls, value: str) -> str:
         return value.strip().rstrip("/")
@@ -133,6 +141,13 @@ class Settings(BaseSettings):
             raise ValueError("must be zero or greater")
         return value
 
+    @field_validator("llm_timeout")
+    @classmethod
+    def _positive_float(cls, value: float) -> float:
+        if value <= 0:
+            raise ValueError("must be greater than 0")
+        return value
+
     @property
     def oidc_configured(self) -> bool:
         return bool(self.oidc_issuer and self.oidc_client_id and self.oidc_client_secret)
@@ -148,6 +163,15 @@ class Settings(BaseSettings):
     @property
     def abs_configured(self) -> bool:
         return bool(self.abs_base_url or self.abs_api_key)
+
+    @property
+    def llm_configured(self) -> bool:
+        """True when wish-based recommendations may call the configured endpoint."""
+        return bool(self.llm_enabled and self.llm_base_url and self.llm_model)
+
+    @property
+    def llm_endpoint_set(self) -> bool:
+        return bool(self.llm_base_url and self.llm_model)
 
     @property
     def abs_link_base_url(self) -> str:

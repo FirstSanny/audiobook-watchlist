@@ -1,0 +1,17 @@
+<article class="reco-card">
+  <a class="reco-card-link" href="/titles/{{ title.asin }}">
+    <div class="reco-cover" aria-hidden="true">
+      {% if title.cover_url %}
+      <img src="{{ title.cover_url }}" alt="" loading="lazy" referrerpolicy="no-referrer">
+      {% else %}
+      <span class="cover-placeholder">{{ title.cover_letter }}</span>
+      {% endif %}
+    </div>
+    <div class="reco-body">
+      <h3 class="card-title">{{ title.title }}</h3>
+      {% if title.authors %}<p class="card-authors">{{ title.authors|join(', ') }}</p>{% endif %}
+      {% if title.release_text %}<p class="card-release">{{ title.release_text }}</p>{% endif %}
+      {% if title.reason %}<p class="reco-reason">{{ title.reason }}</p>{% endif %}
+    </div>
+  </a>
+</article>

@@ -13,8 +13,12 @@
 <noscript>
   <p class="empty">{{ t('JavaScript is off.') }} <a href="{{ full_url }}">{{ t('Load the list') }}</a>.</p>
 </noscript>
-<script src="/static/history.js" defer></script>
 {% else %}
   {% include "history_data.html" %}
 {% endif %}
+
+<div id="history-recs" data-recs-src="{{ recs_url }}">
+  <p class="history-loading" role="status">{{ t('Loading recommendations…') }}</p>
+</div>
+<script src="/static/history.js" defer></script>
 {% endblock %}

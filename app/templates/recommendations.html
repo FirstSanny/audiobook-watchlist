@@ -1,0 +1,57 @@
+<section class="panel reco-panel" aria-labelledby="reco-heading">
+  <h2 id="reco-heading">{{ t('Recommendations') }}</h2>
+  <p class="lede reco-lede">{{ t('Describe what you feel like listening to. The model sees your listening history, the Audible categories and real catalogue titles, and picks from those.') }}</p>
+  <form class="reco-form" method="get" action="/history">
+    <label for="reco-wish">{{ t('What do you feel like listening to?') }}
+      <input id="reco-wish" type="search" name="wish" value="{{ wish }}" maxlength="500" placeholder="{{ t('e.g. fantasy with fights, but not too combat-heavy') }}" autocomplete="off" spellcheck="false">
+    </label>
+    <button type="submit" class="button">{{ t('Get recommendations') }}</button>
+  </form>
+  {% if not llm_configured %}
+  <p class="muted reco-hint">{{ t('Wish-based recommendations need an LLM connection.') }}{% if is_admin %} <a href="/settings#llm">{{ t('Connect one in Settings') }}</a>.{% endif %}</p>
+  {% endif %}
+
+  {% if wish_requested and llm_configured %}
+    {% if reco_error %}
+    <p class="error reco-error">{{ t('The LLM request failed: {error}', error=reco_error) }}</p>
+    {% elif reco_note == 'no_candidates' %}
+    <p class="empty">{{ t('No catalogue titles matched your wish. Try a broader description.') }}</p>
+    {% elif reco_note == 'no_picks' %}
+    <p class="empty">{{ t('The model did not pick any of the candidates. Try again or change the wish.') }}</p>
+    {% endif %}
+    {% if reco_titles %}
+    <div class="reco-results">
+      <div class="section-head">
+        <h3 class="reco-subhead">{{ t('Picked for you') }}</h3>
+        {% if wish %}<p class="reco-wish-echo">{{ t('For: {wish}', wish=wish) }}</p>{% endif %}
+      </div>
+      <div class="reco-picks">
+        {% for title in reco_titles %}
+        {% include "_reco_card.html" %}
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+  {% endif %}
+
+  {% if reco_rails %}
+  <div class="reco-rails">
+    {% for rail in reco_rails %}
+    <div class="discover-section reco-rail">
+      <div class="section-head">
+        <h3 class="reco-rail-title">{{ t(rail.label, rail.params) }}</h3>
+      </div>
+      <div class="card-rail">
+        {% for title in rail.titles %}
+        {% include "_card.html" %}
+        {% endfor %}
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  {% if reco_state != 'ok' %}
+  <p class="muted reco-hint">{{ t('Connect Audiobookshelf to personalise recommendations with your listening history.') }}</p>
+  {% endif %}
+</section>

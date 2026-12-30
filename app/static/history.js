@@ -1,25 +1,50 @@
-/* Load the listening history fragment asynchronously so the page paints immediately. */
+/* Load the listening history and recommendation fragments so the page paints immediately. */
 (function () {
-  var app = document.getElementById('history-app');
-  if (!app) return;
-  var src = app.getAttribute('data-src');
-  if (!src) return;
   var german = /^de\b/i.test(document.documentElement.lang || '');
-  function fail() {
-    var link = src.replace('/history/rows', '/history?full=1');
-    app.innerHTML = german
-      ? '<p class="empty">Dein Hörverlauf konnte gerade nicht geladen werden. ' +
-        '<a href="' + link + '">Erneut versuchen</a>.</p>'
-      : '<p class="empty">Could not load your listening history right now. ' +
-        '<a href="' + link + '">Try again</a>.</p>';
+
+  function loadFragment(element, source, label, fallbackLabel, fallbackLink) {
+    if (!element || !source) return;
+    fetch(source, { credentials: 'same-origin', headers: { Accept: 'text/html' } })
+      .then(function (response) {
+        if (!response.ok) throw new Error(label + ' failed');
+        return response.text();
+      })
+      .then(function (html) {
+        element.innerHTML = html;
+      })
+      .catch(function () {
+        element.innerHTML = german
+          ? '<p class="empty">' + fallbackLabel + ' konnte gerade nicht geladen werden. ' +
+            '<a href="' + fallbackLink + '">Erneut versuchen</a>.</p>'
+          : '<p class="empty">' + fallbackLabel + ' could not be loaded right now. ' +
+            '<a href="' + fallbackLink + '">Try again</a>.</p>';
+      });
   }
-  fetch(src, { credentials: 'same-origin', headers: { Accept: 'text/html' } })
-    .then(function (response) {
-      if (!response.ok) throw new Error('history failed');
-      return response.text();
-    })
-    .then(function (html) {
-      app.innerHTML = html;
-    })
-    .catch(fail);
+
+  var recs = document.getElementById('history-recs');
+  if (recs) {
+    var recsSrc = recs.getAttribute('data-recs-src');
+    loadFragment(
+      recs,
+      recsSrc,
+      german ? 'Empfehlungen' : 'Recommendations',
+      german ? 'Deine Empfehlungen' : 'Your recommendations',
+      '/history'
+    );
+  }
+
+  var app = document.getElementById('history-app');
+  if (app) {
+    var src = app.getAttribute('data-src');
+    if (src) {
+      var link = src.replace('/history/rows', '/history?full=1');
+      loadFragment(
+        app,
+        src,
+        german ? 'Hörverlauf' : 'Listening history',
+        german ? 'Dein Hörverlauf' : 'Your listening history',
+        link
+      );
+    }
+  }
 })();

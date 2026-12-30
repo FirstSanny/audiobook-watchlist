@@ -30,7 +30,7 @@ from pydantic import ValidationError
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import catalog, db
+from . import catalog, db, recommender
 from .abs_client import AbsClient, AbsError, AbsIndex, find_abs_item
 from .audible import ProductInfo
 from .auth import create_oauth, csrf_matches, new_csrf_token
@@ -39,6 +39,7 @@ from .config import Settings, parse_language_list
 from .i18n import SUPPORTED_LANGUAGES, translate, translate_plural
 from .mailer import Mailer, MailError, format_digest_body, format_digest_html
 from .notify import NotifyError, send_ntfy
+from .recommender import LlmClient, LlmError
 from .scanner import load_effective_settings, run_scan, title_payload
 
 logger = logging.getLogger(__name__)
@@ -90,6 +91,7 @@ HISTORY_FETCH_PAGE_SIZE = 500
 HISTORY_MAX_SESSIONS = 20000
 HISTORY_USERS_TTL = 300
 HISTORY_SESSIONS_TTL = 120
+RECO_CACHE_SECONDS = 600
 HISTORY_RANGES = (
     ("all", "All time"),
     ("7", "Last 7 days"),
@@ -405,6 +407,11 @@ def _default_language_text(active: Settings) -> str:
     return ",".join(sorted(parse_language_list(active.audible_languages)))
 
 
+def _clean_wish(value: str | None) -> str:
+    """Collapse whitespace in a free-text recommendation wish and cap its length."""
+    return " ".join((value or "").split())[: recommender.MAX_WISH_LENGTH]
+
+
 def _catalog_params(request: Request) -> dict[str, Any]:
     return {
         "client_factory": request.app.state.audible_factory,
@@ -599,6 +606,35 @@ def default_abs_factory(settings: Settings) -> AbsClient | None:
     if not (settings.abs_base_url and settings.abs_api_key):
         return None
     return AbsClient(settings.abs_base_url, settings.abs_api_key, timeout=20.0)
+
+
+def default_llm_factory(settings: Settings) -> LlmClient | None:
+    if not settings.llm_endpoint_set:
+        return None
+    return LlmClient(
+        base_url=settings.llm_base_url,
+        model=settings.llm_model,
+        api_key=settings.llm_api_key,
+        timeout=settings.llm_timeout,
+    )
+
+
+def _llm_client(request: Request, active: Settings) -> tuple[Any, bool]:
+    factory = getattr(request.app.state, "llm_factory", None)
+    if factory is None:
+        return None, False
+    client = factory(active)
+    if client is None:
+        return None, False
+    return client, bool(getattr(request.app.state, "llm_factory_owned", False))
+
+
+def _close_llm_client(client: Any, owned: bool) -> None:
+    if not owned or client is None:
+        return
+    close = getattr(client, "close", None)
+    if callable(close):
+        close()
 
 
 def _abs_client(request: Request, active: Settings) -> tuple[Any, bool]:
@@ -1172,6 +1208,7 @@ def create_app(
     *,
     audible_factory: AudibleClientFactory | None = None,
     abs_factory: Any | None = None,
+    llm_factory: Any | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
     if not logging.getLogger().handlers:
@@ -1196,6 +1233,63 @@ def create_app(
         return Markup(translate(message, language, **safe_values))
 
     templates.env.globals["t"] = _template_translate
+
+    def _record_llm_picks(
+        request: Request,
+        context: dict[str, Any],
+        active: Settings,
+        profile: recommender.HistoryProfile,
+        client: Any,
+        *,
+        wish: str,
+        lang: str,
+        excluded: set[str],
+        abs_index: AbsIndex,
+        user: str,
+    ) -> None:
+        """Ask the LLM once per wish/profile and store the resulting card views in context."""
+        cache = request.app.state.reco_cache
+        key = ("llm", user, wish.casefold(), lang, recommender.profile_summary(profile))
+        cached = cache.get(key, RECO_CACHE_SECONDS)
+        try:
+            if isinstance(cached, recommender.LlmResult):
+                result = cached
+            else:
+                result = recommender.recommend_with_llm(
+                    active,
+                    profile,
+                    wish,
+                    lang=lang,
+                    llm=client,
+                    excluded=excluded,
+                    client_factory=request.app.state.audible_factory,
+                    cache=request.app.state.catalog_cache,
+                )
+                cache.set(key, result, RECO_CACHE_SECONDS)
+        except LlmError as exc:
+            context["reco_error"] = str(exc)
+            return
+        context["reco_note"] = result.note
+        picked = {pick.info.asin.upper() for pick in result.picks}
+        titles: list[dict[str, Any]] = []
+        for pick in result.picks:
+            view = _catalog_title_view(
+                pick.info,
+                lang,
+                abs_index=abs_index,
+                abs_link_base=active.abs_link_base_url,
+            )
+            view["reason"] = pick.reason
+            titles.append(view)
+        context["reco_titles"] = titles
+        rails: list[dict[str, Any]] = []
+        for rail in context.get("reco_rails") or []:
+            remaining = [
+                title for title in rail["titles"] if str(title["asin"]).upper() not in picked
+            ]
+            if remaining:
+                rails.append({**rail, "titles": remaining})
+        context["reco_rails"] = rails
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> Any:
@@ -1228,8 +1322,11 @@ def create_app(
     app.state.audible_factory = audible_factory
     app.state.abs_factory = abs_factory or default_abs_factory
     app.state.abs_factory_owned = abs_factory is None
+    app.state.llm_factory = llm_factory or default_llm_factory
+    app.state.llm_factory_owned = llm_factory is None
     app.state.history_cache = CatalogCache()
     app.state.catalog_cache = CatalogCache()
+    app.state.reco_cache = CatalogCache()
     app.state.templates = templates
     app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
     app.add_middleware(LoginRequiredMiddleware)
@@ -2071,6 +2168,7 @@ def create_app(
                     "abs_key_set": bool(effective.abs_api_key),
                     "smtp_password_set": bool(effective.smtp_password),
                     "ntfy_token_set": bool(effective.ntfy_token),
+                    "llm_key_set": bool(effective.llm_api_key),
                 }
             )
         finally:
@@ -2366,6 +2464,72 @@ def create_app(
                 _flash(request, "Settings saved.")
         finally:
             conn.close()
+        return RedirectResponse(target, status_code=303)
+
+    @app.post("/settings/llm")
+    async def settings_llm(request: Request) -> RedirectResponse:
+        form = await _read_form_and_csrf(request)
+        target = _next_target(form, "/settings")
+        conn = db.connect(settings.database_path)
+        try:
+            _require_admin(request, conn)
+            effective = db.effective_settings(conn, settings)
+            enabled_raw = (form.get("llm_enabled") or "").strip().lower()
+            updates: dict[str, Any] = {
+                "llm_enabled": enabled_raw in {"1", "true", "yes", "on"},
+                "llm_base_url": (form.get("llm_base_url") or "").strip(),
+                "llm_model": (form.get("llm_model") or "").strip(),
+                "llm_timeout": (form.get("llm_timeout") or "").strip(),
+            }
+            store_keys = ["llm_enabled", "llm_base_url", "llm_model", "llm_timeout"]
+            secret_input = form.get("llm_api_key") or ""
+            if form.get("clear_llm_api_key"):
+                updates["llm_api_key"] = ""
+                store_keys.append("llm_api_key")
+            elif secret_input:
+                updates["llm_api_key"] = secret_input
+                store_keys.append("llm_api_key")
+            try:
+                candidate = _candidate_settings(effective, updates)
+            except ValidationError as exc:
+                _flash(request, _validation_message(exc), "error")
+            else:
+                _store_settings(conn, candidate, store_keys)
+                _flash(request, "Settings saved.")
+        finally:
+            conn.close()
+        return RedirectResponse(target, status_code=303)
+
+    @app.post("/settings/llm/test")
+    async def settings_llm_test(request: Request) -> RedirectResponse:
+        form = await _read_form_and_csrf(request)
+        target = _next_target(form, "/settings")
+        conn = db.connect(settings.database_path)
+        try:
+            _require_admin(request, conn)
+            effective = db.effective_settings(conn, settings)
+        finally:
+            conn.close()
+        client, owned = _llm_client(request, effective)
+        if client is None:
+            _flash(request, "Configure an LLM base URL and model first.", "warning")
+            return RedirectResponse(target, status_code=303)
+        try:
+            reply = client.chat(
+                [
+                    {
+                        "role": "user",
+                        "content": "Reply with the single word OK and nothing else.",
+                    }
+                ]
+            )
+        except LlmError as exc:
+            _flash(request, "LLM test failed: {error}", "error", error=str(exc))
+        else:
+            answer = " ".join(reply.split())[:60]
+            _flash(request, "LLM connection works: {reply}", reply=answer)
+        finally:
+            _close_llm_client(client, owned)
         return RedirectResponse(target, status_code=303)
 
     @app.post("/titles/{asin}/track")
@@ -2788,7 +2952,12 @@ def create_app(
         sort: str = "newest",
         page: str = "1",
         full: str = "",
+        wish: str | None = None,
     ) -> HTMLResponse:
+        wish_text = _clean_wish(wish)
+        recs_url = "/history/recs" + (
+            "?" + urlencode({"wish": wish_text}) if wish is not None else ""
+        )
         if (full or "") == "1":
             state, context = _history_data(
                 request,
@@ -2800,6 +2969,8 @@ def create_app(
                 page=page,
             )
             context["full_render"] = state == "ok"
+            context["wish"] = wish_text
+            context["recs_url"] = recs_url
             return templates.TemplateResponse(request=request, name="history.html", context=context)
 
         current_user = str(request.session.get("user") or "")
@@ -2852,6 +3023,8 @@ def create_app(
                 "full_render": False,
                 "rows_url": "/history/rows?" + urlencode(params),
                 "full_url": "/history?full=1&" + urlencode(params),
+                "wish": wish_text,
+                "recs_url": recs_url,
             }
         )
         if reason != "ok" or abs_user is None or not str(abs_user.get("id") or "").strip():
@@ -2880,6 +3053,92 @@ def create_app(
         context["history_state"] = state
         return templates.TemplateResponse(
             request=request, name="history_data.html", context=context
+        )
+
+    @app.get("/history/recs", response_class=HTMLResponse)
+    def history_recs(request: Request, wish: str | None = None) -> HTMLResponse:
+        """Recommendation panel for the listening history (history shelves + LLM wish)."""
+        current_user = str(request.session.get("user") or "")
+        wish_text = _clean_wish(wish)
+        wish_requested = wish is not None
+        conn = db.connect(settings.database_path)
+        try:
+            active = db.effective_settings(conn, settings)
+            context = _base_context(request, conn, current_user)
+            lang = str(context["lang"])
+            abs_user, reason = resolve_abs_user(conn, active, request)
+            excluded = {asin.upper() for asin in db.known_asins(conn)}
+            abs_index = db.load_abs_index(conn)
+        finally:
+            conn.close()
+        excluded.update(str(asin).upper() for asin in abs_index.by_asin)
+        user_id = str((abs_user or {}).get("id") or "").strip()
+        history_ok = reason == "ok" and bool(user_id)
+        sessions: list[dict[str, Any]] = []
+        if history_ok:
+            try:
+                sessions = _load_history_sessions(request, active, user_id)
+            except AbsError:
+                history_ok = False
+                reason = "unavailable"
+        profile = recommender.build_history_profile(sessions)
+        excluded.update(profile.asins)
+        context.update(
+            {
+                "reco_state": "ok" if history_ok else reason,
+                "wish": wish_text,
+                "wish_requested": wish_requested,
+                "llm_configured": active.llm_configured,
+                "reco_titles": [],
+                "reco_error": "",
+                "reco_note": "",
+                "reco_rails": [],
+            }
+        )
+        if not profile.empty:
+            rails = recommender.history_rails(
+                active,
+                profile,
+                excluded=excluded,
+                client_factory=request.app.state.audible_factory,
+                cache=request.app.state.catalog_cache,
+            )
+            context["reco_rails"] = [
+                {
+                    "label": rail.label,
+                    "params": rail.params,
+                    "titles": [
+                        _catalog_title_view(
+                            info,
+                            lang,
+                            abs_index=abs_index,
+                            abs_link_base=active.abs_link_base_url,
+                        )
+                        for info in rail.titles
+                    ],
+                }
+                for rail in rails
+            ]
+        if wish_requested and active.llm_configured:
+            client, owned = _llm_client(request, active)
+            try:
+                if client is not None:
+                    _record_llm_picks(
+                        request,
+                        context,
+                        active,
+                        profile,
+                        client,
+                        wish=wish_text,
+                        lang=lang,
+                        excluded=excluded,
+                        abs_index=abs_index,
+                        user=current_user,
+                    )
+            finally:
+                _close_llm_client(client, owned)
+        return templates.TemplateResponse(
+            request=request, name="recommendations.html", context=context
         )
 
     @app.get("/history/cover/{library_item_id}")

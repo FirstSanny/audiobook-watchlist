@@ -1,0 +1,851 @@
+from __future__ import annotations
+
+import json
+from datetime import date
+
+import httpx
+import pytest
+
+from app import db, recommender
+from app.audible import parse_product
+from app.config import Settings
+from app.recommender import LlmClient, LlmError
+from tests.conftest import client_for
+from tests.test_history import USERS, FakeHistoryAbs, make_session
+from tests.test_routes import FakeCatalog, catalog_product
+
+T0 = "2026-12-25T00:00:00Z"
+CATEGORY_TREE = [
+    {
+        "id": "18571910011",
+        "name": "Science Fiction & Fantasy",
+        "children": [{"id": "18571911011", "name": "Fantasy", "children": []}],
+    },
+    {
+        "id": "18571912011",
+        "name": "Krimi & Thriller",
+        "children": [{"id": "18571913011", "name": "Krimi", "children": []}],
+    },
+]
+
+
+def llm_settings(settings: Settings, **updates: object) -> Settings:
+    base: dict[str, object] = {
+        "llm_enabled": True,
+        "llm_base_url": "https://llm.example.com/v1",
+        "llm_model": "hermes-agent",
+        "llm_api_key": "llm-secret-key",
+    }
+    base.update(updates)
+    return settings.model_copy(update=base)
+
+
+class FakeLlm:
+    """Records prompts and replays scripted answers."""
+
+    def __init__(self, *replies: str | Exception) -> None:
+        self.replies = list(replies)
+        self.calls: list[list[dict[str, str]]] = []
+        self.closed = False
+
+    def chat(self, messages: list[dict[str, str]], **kwargs: object) -> str:
+        self.calls.append(messages)
+        reply = self.replies.pop(0) if self.replies else "{}"
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def user_prompt(messages: list[dict[str, str]]) -> str:
+    return "\n".join(message["content"] for message in messages)
+
+
+def make_profile() -> recommender.HistoryProfile:
+    sessions = [
+        make_session(
+            "s1",
+            title="Dragon Wardens",
+            author="Anna Example",
+            narrator="Nora Voice",
+            asin="B0HEARD001",
+            series=[{"name": "Drachenwacht", "sequence": "1"}],
+            days_ago=1,
+            time_listening=3600,
+        ),
+        make_session(
+            "s2",
+            title="Dragon Wardens 2",
+            author="Anna Example",
+            narrator="Nora Voice",
+            asin="B0HEARD002",
+            days_ago=3,
+            time_listening=1800,
+        ),
+        make_session(
+            "s3",
+            title="Tech Talk Daily",
+            author="Host Person",
+            media_type="podcast",
+            days_ago=2,
+            time_listening=9000,
+        ),
+    ]
+    return recommender.build_history_profile(sessions)
+
+
+def fantasy_catalogue() -> FakeCatalog:
+    return FakeCatalog(
+        categories=CATEGORY_TREE,
+        category_results={
+            ("18571911011", "AvgRating", 0): [
+                catalog_product("B0RANK0001", "Der Kampf des Drachen", release="2024-03-01"),
+                catalog_product("B0RANK0002", "Zu viel Krieg", release="2023-01-01"),
+                catalog_product("B0WATCH001", "Schon auf der Liste", release="2022-01-01"),
+                catalog_product("B0FUTURE01", "Künftiges Buch", release="2099-01-01"),
+                catalog_product("B0HEARD009", "Schon gehört", release="2021-01-01"),
+            ]
+        },
+        author_results={
+            "Anna Example": [
+                catalog_product("B0AUTHOR01", "Neues von Anna", release="2024-06-01"),
+            ]
+        },
+        keyword_results={
+            "Fantasy Kampf": [
+                catalog_product("B0KEYWORD1", "Fantasy Kampf Band 1", release="2024-02-02")
+            ]
+        },
+    )
+
+
+def test_build_history_profile_weights_titles_and_ignores_podcasts() -> None:
+    profile = make_profile()
+    assert [title["title"] for title in profile.titles] == [
+        "Dragon Wardens",
+        "Dragon Wardens 2",
+    ]
+    assert profile.titles[0]["series"] == ["Drachenwacht #1"]
+    assert profile.titles[0]["genres"] == ["Fantasy"]
+    assert profile.asins == {"B0HEARD001", "B0HEARD002"}
+    assert profile.authors == [("Anna Example", pytest.approx(5400.0))]
+    assert profile.genres == [("Fantasy", pytest.approx(5400.0))]
+    assert profile.narrators == [("Nora Voice", pytest.approx(5400.0))]
+    assert profile.listen_seconds == pytest.approx(5400.0)
+    assert not profile.empty
+
+
+def test_empty_history_profile_and_summary() -> None:
+    profile = recommender.build_history_profile([])
+    assert profile.empty
+    assert recommender.profile_summary(profile) == "(no listening history yet)"
+
+
+def test_profile_summary_lists_history() -> None:
+    summary = recommender.profile_summary(make_profile())
+    assert "Dragon Wardens" in summary
+    assert "Most listened authors: Anna Example" in summary
+    assert "Most listened genres: Fantasy" in summary
+
+
+def test_extract_json_tolerates_code_fences_and_think_blocks() -> None:
+    text = '<think>hmm</think>\n```json\n{"picks": [{"asin": "B0X", "reason": "ok"}]}\n```'
+    assert recommender.extract_json(text) == {"picks": [{"asin": "B0X", "reason": "ok"}]}
+    with pytest.raises(LlmError):
+        recommender.extract_json("no json here")
+    with pytest.raises(LlmError):
+        recommender.extract_json("{broken")
+
+
+def test_parse_plan_caps_lists_and_ignores_noise() -> None:
+    plan = recommender.parse_plan(
+        json.dumps(
+            {
+                "categories": ["1", "2", "3", "4", "5"],
+                "keywords": ["a", "b", "c", "d"],
+                "authors": ["  Anna   Example  ", ""],
+                "extra": True,
+            }
+        )
+    )
+    assert plan["categories"] == ["1", "2", "3", "4"]
+    assert plan["keywords"] == ["a", "b", "c"]
+    assert plan["authors"] == ["Anna Example"]
+    with pytest.raises(LlmError):
+        recommender.parse_plan("[]")
+
+
+def test_parse_picks_only_keeps_real_candidates() -> None:
+    candidates = [
+        parse_product(catalog_product("B0AAA00001", "A"), region="de", today=date(2026, 1, 1)),
+        parse_product(catalog_product("B0BBB00002", "B"), region="de", today=date(2026, 1, 1)),
+    ]
+    picks = recommender.parse_picks(
+        json.dumps(
+            {
+                "picks": [
+                    {"asin": "b0bbb00002", "reason": "  gut   erklärt "},
+                    {"asin": "B0INVENTED", "reason": "erfunden"},
+                    {"asin": "B0BBB00002", "reason": "doppelt"},
+                    {"asin": "B0AAA00001", "reason": "a" * 500},
+                ]
+            }
+        ),
+        candidates,
+    )
+    assert [pick.info.asin for pick in picks] == ["B0BBB00002", "B0AAA00001"]
+    assert picks[0].reason == "gut erklärt"
+    assert len(picks[1].reason) == recommender.REASON_CLIP
+    with pytest.raises(LlmError):
+        recommender.parse_picks('{"picks": "nope"}', candidates)
+
+
+def test_llm_client_posts_openai_payload_and_strips_reasoning() -> None:
+    captured: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["auth"] = request.headers.get("authorization")
+        captured["body"] = json.loads(request.content)
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "<think>hm</think>\nHallo"}}]},
+        )
+
+    client = LlmClient(
+        base_url="https://llm.example.com/v1/",
+        model="hermes-agent",
+        api_key="secret",
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        reply = client.chat([{"role": "user", "content": "Hi"}])
+    finally:
+        client.close()
+    assert reply == "Hallo"
+    assert captured["url"] == "https://llm.example.com/v1/chat/completions"
+    assert captured["auth"] == "Bearer secret"
+    body = captured["body"]
+    assert isinstance(body, dict)
+    assert body["model"] == "hermes-agent"
+    assert body["messages"] == [{"role": "user", "content": "Hi"}]
+
+
+def test_llm_client_reports_http_errors_and_empty_answers() -> None:
+    def failing(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, text="rate limited")
+
+    client = LlmClient(
+        base_url="https://llm.example.com/v1",
+        model="m",
+        transport=httpx.MockTransport(failing),
+    )
+    try:
+        with pytest.raises(LlmError) as excinfo:
+            client.chat([{"role": "user", "content": "Hi"}])
+    finally:
+        client.close()
+    assert "HTTP 429" in str(excinfo.value)
+    assert "rate limited" in str(excinfo.value)
+
+    def empty(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"choices": [{"message": {"content": ""}}]})
+
+    client = LlmClient(
+        base_url="https://llm.example.com/v1",
+        model="m",
+        transport=httpx.MockTransport(empty),
+    )
+    try:
+        with pytest.raises(LlmError):
+            client.chat([{"role": "user", "content": "Hi"}])
+    finally:
+        client.close()
+
+
+def test_llm_client_wraps_network_errors() -> None:
+    def broken(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    client = LlmClient(
+        base_url="https://llm.example.com/v1",
+        model="m",
+        transport=httpx.MockTransport(broken),
+    )
+    try:
+        with pytest.raises(LlmError, match="unreachable"):
+            client.chat([{"role": "user", "content": "Hi"}])
+    finally:
+        client.close()
+
+
+def test_recommend_with_llm_plans_then_picks_real_candidates(settings: Settings) -> None:
+    active = llm_settings(settings)
+    catalogue = fantasy_catalogue()
+    llm = FakeLlm(
+        json.dumps(
+            {
+                "categories": ["18571911011"],
+                "keywords": ["Fantasy Kampf"],
+                "authors": ["Anna Example"],
+            }
+        ),
+        json.dumps(
+            {
+                "picks": [
+                    {"asin": "B0RANK0001", "reason": "Kampf, aber mit Fokus auf Figuren."},
+                    {"asin": "B0INVENTED", "reason": "gibt es nicht"},
+                    {"asin": "B0KEYWORD1", "reason": "passt zum Wunsch."},
+                ]
+            }
+        ),
+    )
+    result = recommender.recommend_with_llm(
+        active,
+        make_profile(),
+        "Fantasy mit Kampf, aber nicht zu kampflastig",
+        lang="de",
+        llm=llm,
+        excluded={"B0WATCH001", "B0HEARD001", "B0HEARD002", "B0HEARD009"},
+        client_factory=lambda _settings: catalogue,
+        cache=None,
+    )
+    assert [pick.info.asin for pick in result.picks] == ["B0RANK0001", "B0KEYWORD1"]
+    assert result.picks[0].reason == "Kampf, aber mit Fokus auf Figuren."
+    assert result.note == ""
+    assert len(llm.calls) == 2
+
+    planner = user_prompt(llm.calls[0])
+    assert "Fantasy mit Kampf, aber nicht zu kampflastig" in planner
+    assert "18571911011 | Fantasy" in planner or "Fantasy [18571911011]" in planner
+    assert "Most listened authors: Anna Example" in planner
+    assert "German" in planner
+
+    ranker = user_prompt(llm.calls[1])
+    assert "B0RANK0001" in ranker
+    assert "B0KEYWORD1" in ranker
+    assert "B0WATCH001" not in ranker  # already on the watchlist
+    assert "B0HEARD001" not in ranker  # already listened
+    assert "B0FUTURE01" not in ranker  # preorder
+    assert "Zu viel Krieg" in ranker
+    assert "German" in ranker
+
+    assert ("category", 0, "18571911011", "AvgRating") in catalogue.calls
+    assert ("search", 0, None, None, "Fantasy Kampf") in catalogue.calls
+    assert ("search", 0, "Anna Example", None, None) in catalogue.calls
+
+
+def test_recommend_with_llm_falls_back_to_wish_keywords(settings: Settings) -> None:
+    active = llm_settings(settings)
+    catalogue = fantasy_catalogue()
+    llm = FakeLlm(
+        json.dumps({"categories": [], "keywords": [], "authors": []}),
+        json.dumps({"picks": [{"asin": "B0KEYWORD1", "reason": "passt"}]}),
+    )
+    result = recommender.recommend_with_llm(
+        active,
+        make_profile(),
+        "Fantasy Kampf, bitte spannend",
+        lang="en",
+        llm=llm,
+        excluded={"B0WATCH001"},
+        client_factory=lambda _settings: catalogue,
+        cache=None,
+    )
+    assert [pick.info.asin for pick in result.picks] == ["B0KEYWORD1"]
+    assert ("search", 0, None, None, "Fantasy Kampf") in catalogue.calls
+
+
+def test_recommend_with_llm_reports_missing_candidates_and_empty_picks(
+    settings: Settings,
+) -> None:
+    active = llm_settings(settings)
+    empty_catalogue = FakeCatalog(categories=CATEGORY_TREE)
+    llm = FakeLlm(json.dumps({"categories": ["18571911011"], "keywords": [], "authors": []}))
+    result = recommender.recommend_with_llm(
+        active,
+        make_profile(),
+        "Nischenthema",
+        lang="en",
+        llm=llm,
+        excluded=set(),
+        client_factory=lambda _settings: empty_catalogue,
+        cache=None,
+    )
+    assert result.picks == []
+    assert result.note == "no_candidates"
+    assert len(llm.calls) == 1  # no ranking call without candidates
+
+    catalogue = fantasy_catalogue()
+    llm = FakeLlm(
+        json.dumps({"categories": ["18571911011"], "keywords": [], "authors": []}),
+        json.dumps({"picks": [{"asin": "B0INVENTED", "reason": "x"}]}),
+    )
+    result = recommender.recommend_with_llm(
+        active,
+        make_profile(),
+        "Wunsch",
+        lang="en",
+        llm=llm,
+        excluded=set(),
+        client_factory=lambda _settings: catalogue,
+        cache=None,
+    )
+    assert result.picks == []
+    assert result.note == "no_picks"
+
+
+def test_recommend_with_llm_survives_catalogue_outage(settings: Settings) -> None:
+    active = llm_settings(settings)
+    down = FakeCatalog(fail=True)
+    llm = FakeLlm(json.dumps({"categories": ["18571911011"], "keywords": [], "authors": []}))
+    result = recommender.recommend_with_llm(
+        active,
+        make_profile(),
+        "Fantasy",
+        lang="en",
+        llm=llm,
+        excluded=set(),
+        client_factory=lambda _settings: down,
+        cache=None,
+    )
+    assert result.note == "no_candidates"
+    planner = user_prompt(llm.calls[0])
+    assert "(category tree unavailable)" in planner
+
+
+def test_history_rails_follow_top_author_and_genre(settings: Settings) -> None:
+    active = llm_settings(settings)
+    catalogue = fantasy_catalogue()
+    rails = recommender.history_rails(
+        active,
+        make_profile(),
+        excluded={"B0WATCH001", "B0HEARD001", "B0HEARD002", "B0HEARD009"},
+        client_factory=lambda _settings: catalogue,
+        cache=None,
+    )
+    assert [rail.label for rail in rails] == [
+        "Because you listened to {name}",
+        "More {genre}",
+    ]
+    assert rails[0].params == {"name": "Anna Example"}
+    assert [info.asin for info in rails[0].titles] == ["B0AUTHOR01"]
+    assert rails[1].params == {"genre": "Fantasy"}
+    assert [info.asin for info in rails[1].titles] == ["B0RANK0001", "B0RANK0002"]
+
+
+def test_history_rails_respect_language_filter(settings: Settings) -> None:
+    active = llm_settings(settings)
+    catalogue = FakeCatalog(
+        categories=CATEGORY_TREE,
+        author_results={
+            "Anna Example": [
+                catalog_product("B0GERMAN01", "Deutsch", release="2024-01-01", language="german"),
+                catalog_product("B0ENGLISH1", "English", release="2024-01-01", language="english"),
+            ]
+        },
+    )
+    rails = recommender.history_rails(
+        active,
+        make_profile(),
+        excluded=set(),
+        client_factory=lambda _settings: catalogue,
+        cache=None,
+        languages=frozenset({"german"}),
+    )
+    assert [info.asin for info in rails[0].titles] == ["B0GERMAN01"]
+
+
+def test_composite_abs_genres_are_split_for_prompts_and_rails(settings: Settings) -> None:
+    session = make_session("s1", title="Buch", author="Anna Example", time_listening=600)
+    session["mediaMetadata"]["genres"] = ["Abenteuer, Fantasy"]
+    profile = recommender.build_history_profile([session])
+    assert profile.titles[0]["genres"] == ["Abenteuer", "Fantasy"]
+    assert ("Fantasy", pytest.approx(600.0)) in profile.genres
+    catalogue = FakeCatalog(
+        categories=CATEGORY_TREE,
+        category_results={
+            ("18571911011", "AvgRating", 0): [catalog_product("B0GENRE001", "Genretitel")]
+        },
+    )
+    rails = recommender.history_rails(
+        settings,
+        profile,
+        excluded=set(),
+        client_factory=lambda _settings: catalogue,
+        cache=None,
+    )
+    assert rails[-1].label == "More {genre}"
+    assert rails[-1].params == {"genre": "Fantasy"}
+    assert [info.asin for info in rails[-1].titles] == ["B0GENRE001"]
+
+
+def test_find_category_by_name_matches_children_and_fuzzy() -> None:
+    assert recommender.find_category_by_name(CATEGORY_TREE, "Fantasy")["id"] == "18571911011"
+    assert (
+        recommender.find_category_by_name(CATEGORY_TREE, "science fiction & fantasy")["id"]
+        == "18571910011"
+    )
+    assert recommender.find_category_by_name(CATEGORY_TREE, "Krimi")["id"] == "18571913011"
+    assert recommender.find_category_by_name(CATEGORY_TREE, "Sachbuch") is None
+
+
+def history_fake() -> FakeHistoryAbs:
+    sessions = [
+        make_session(
+            "s1",
+            title="Dragon Wardens",
+            author="Anna Example",
+            narrator="Nora Voice",
+            asin="B0HEARD001",
+            series=[{"name": "Drachenwacht", "sequence": "1"}],
+            days_ago=1,
+            time_listening=3600,
+        )
+    ]
+    return FakeHistoryAbs(users=USERS, sessions={"u-email": sessions})
+
+
+def history_client(settings: Settings, *, llm_factory=None):
+    return client_for(
+        settings,
+        user="akadmin",
+        csrf="tok",
+        email="ale.bartsch@gmail.com",
+        audible_factory=lambda _settings: fantasy_catalogue(),
+        abs_factory=lambda _settings: history_fake(),
+        llm_factory=llm_factory,
+    )
+
+
+def test_recs_fragment_requires_login(settings: Settings) -> None:
+    with client_for(settings) as client:
+        response = client.get("/history/recs", follow_redirects=False)
+    assert response.status_code == 302
+    assert response.headers["location"] == "/auth/login"
+
+
+def test_history_page_loads_recommendations_fragment(settings: Settings) -> None:
+    with history_client(settings) as client:
+        page = client.get("/history?wish=Fantasy")
+    assert 'data-recs-src="/history/recs?wish=Fantasy"' in page.text
+    assert "history.js" in page.text
+
+    with history_client(settings) as client:
+        plain = client.get("/history")
+    assert 'data-recs-src="/history/recs"' in plain.text
+
+
+def test_recs_fragment_shows_history_rails_without_llm(settings: Settings) -> None:
+    with history_client(settings) as client:
+        fragment = client.get("/history/recs")
+    assert fragment.status_code == 200
+    assert "Recommendations" in fragment.text
+    assert "Because you listened to Anna Example" in fragment.text
+    assert "More Fantasy" in fragment.text
+    assert "B0AUTHOR01" in fragment.text
+    assert "B0RANK0001" in fragment.text
+    assert "Wish-based recommendations need an LLM connection." in fragment.text
+    assert 'name="wish"' in fragment.text
+    assert "Picked for you" not in fragment.text
+
+
+def test_recs_fragment_without_history_still_offers_the_wish_box(settings: Settings) -> None:
+    unconfigured = settings.model_copy(update={"abs_base_url": "", "abs_api_key": ""})
+    with client_for(unconfigured, user="akadmin", csrf="tok") as client:
+        fragment = client.get("/history/recs")
+    assert fragment.status_code == 200
+    assert "Recommendations" in fragment.text
+    assert 'name="wish"' in fragment.text
+    assert "Connect Audiobookshelf" in fragment.text
+
+
+def test_recs_fragment_renders_llm_picks_with_reasons(settings: Settings) -> None:
+    active = llm_settings(settings)
+    llm = FakeLlm(
+        json.dumps({"categories": ["18571911011"], "keywords": [], "authors": ["Anna Example"]}),
+        json.dumps(
+            {
+                "picks": [
+                    {"asin": "B0RANK0001", "reason": "Genau dein Wunsch: Kampf mit Figuren."},
+                    {"asin": "B0AUTHOR01", "reason": "Vom Autor deines letzten Buchs."},
+                ]
+            }
+        ),
+    )
+    with history_client(active, llm_factory=lambda _settings: llm) as client:
+        fragment = client.get("/history/recs?wish=Fantasy%20mit%20Kampf")
+    assert fragment.status_code == 200
+    assert "Picked for you" in fragment.text
+    assert "Genau dein Wunsch: Kampf mit Figuren." in fragment.text
+    assert "Vom Autor deines letzten Buchs." in fragment.text
+    assert 'class="reco-reason"' in fragment.text
+    assert "For: Fantasy mit Kampf" in fragment.text
+    assert len(llm.calls) == 2
+    assert "Fantasy mit Kampf" in user_prompt(llm.calls[0])
+    # Picked titles are not repeated in the history shelves.
+    rails = fragment.text.split("More Fantasy")[-1]
+    assert "B0RANK0001" not in rails
+
+
+def test_recs_fragment_caches_llm_results_per_wish(settings: Settings) -> None:
+    active = llm_settings(settings)
+    llm = FakeLlm(
+        json.dumps({"categories": ["18571911011"], "keywords": [], "authors": []}),
+        json.dumps({"picks": [{"asin": "B0RANK0001", "reason": "passt"}]}),
+    )
+    with history_client(active, llm_factory=lambda _settings: llm) as client:
+        first = client.get("/history/recs?wish=Fantasy")
+        second = client.get("/history/recs?wish=Fantasy")
+    assert "passt" in first.text
+    assert "passt" in second.text
+    assert len(llm.calls) == 2  # second request served from the cache
+
+
+def test_recs_fragment_reports_llm_errors_and_keeps_rails(settings: Settings) -> None:
+    active = llm_settings(settings)
+    llm = FakeLlm(LlmError("LLM returned HTTP 500: kaputt"))
+    with history_client(active, llm_factory=lambda _settings: llm) as client:
+        fragment = client.get("/history/recs?wish=Fantasy")
+    assert "The LLM request failed: LLM returned HTTP 500: kaputt" in fragment.text
+    assert "Because you listened to Anna Example" in fragment.text
+
+
+def test_recs_fragment_reports_empty_picks(settings: Settings) -> None:
+    active = llm_settings(settings)
+    llm = FakeLlm(
+        json.dumps({"categories": ["18571911011"], "keywords": [], "authors": []}),
+        json.dumps({"picks": []}),
+    )
+    with history_client(active, llm_factory=lambda _settings: llm) as client:
+        fragment = client.get("/history/recs?wish=Unmoeglich")
+    assert "The model did not pick any of the candidates" in fragment.text
+
+
+def test_empty_wish_runs_history_only_recommendation(settings: Settings) -> None:
+    active = llm_settings(settings)
+    llm = FakeLlm(
+        json.dumps({"categories": ["18571911011"], "keywords": [], "authors": []}),
+        json.dumps({"picks": [{"asin": "B0RANK0001", "reason": "aus dem Verlauf"}]}),
+    )
+    with history_client(active, llm_factory=lambda _settings: llm) as client:
+        fragment = client.get("/history/recs?wish=")
+    assert "aus dem Verlauf" in fragment.text
+    assert "no wish" in user_prompt(llm.calls[0]).lower()
+
+
+def test_settings_page_shows_llm_section(settings: Settings) -> None:
+    db.init_db(settings.database_path)
+    conn = db.connect(settings.database_path)
+    try:
+        db.upsert_login(conn, "root", T0)
+    finally:
+        conn.close()
+    with client_for(settings, user="root", csrf="tok") as client:
+        page = client.get("/settings")
+    assert page.status_code == 200
+    assert 'id="llm"' in page.text
+    assert 'action="/settings/llm"' in page.text
+    assert 'action="/settings/llm/test"' in page.text
+    assert 'name="llm_model"' in page.text
+    assert 'name="llm_timeout"' in page.text
+    assert "Test connection" in page.text
+
+
+def test_llm_settings_roundtrip(settings: Settings) -> None:
+    db.init_db(settings.database_path)
+    conn = db.connect(settings.database_path)
+    try:
+        db.upsert_login(conn, "root", T0)
+    finally:
+        conn.close()
+    with client_for(settings, user="root", csrf="tok") as client:
+        saved = client.post(
+            "/settings/llm",
+            data={
+                "csrf": "tok",
+                "llm_enabled": "1",
+                "llm_base_url": "https://llm.example.com/v1/",
+                "llm_model": "hermes-agent",
+                "llm_api_key": "llm-secret-key",
+                "llm_timeout": "45",
+                "next": "/settings",
+            },
+            follow_redirects=True,
+        )
+        assert "Settings saved." in saved.text
+        assert "llm-secret-key" not in saved.text
+        assert 'API key <span class="muted">(configured)</span>' in saved.text
+        conn = db.connect(settings.database_path)
+        try:
+            active = db.effective_settings(conn, settings)
+        finally:
+            conn.close()
+        assert active.llm_configured
+        assert active.llm_base_url == "https://llm.example.com/v1"
+        assert active.llm_model == "hermes-agent"
+        assert active.llm_timeout == 45.0
+        assert active.llm_api_key == "llm-secret-key"
+
+        kept = client.post(
+            "/settings/llm",
+            data={
+                "csrf": "tok",
+                "llm_base_url": "https://llm.example.com/v1",
+                "llm_model": "other-model",
+                "llm_api_key": "",
+                "llm_timeout": "60",
+                "next": "/settings",
+            },
+            follow_redirects=True,
+        )
+        assert "Settings saved." in kept.text
+        conn = db.connect(settings.database_path)
+        try:
+            active = db.effective_settings(conn, settings)
+        finally:
+            conn.close()
+        assert active.llm_enabled is False
+        assert active.llm_api_key == "llm-secret-key"
+        assert active.llm_model == "other-model"
+
+        invalid = client.post(
+            "/settings/llm",
+            data={
+                "csrf": "tok",
+                "llm_base_url": "https://llm.example.com/v1",
+                "llm_model": "other-model",
+                "llm_timeout": "0",
+                "next": "/settings",
+            },
+            follow_redirects=True,
+        )
+        assert "Settings saved." not in invalid.text
+
+        cleared = client.post(
+            "/settings/llm",
+            data={
+                "csrf": "tok",
+                "llm_base_url": "https://llm.example.com/v1",
+                "llm_model": "other-model",
+                "clear_llm_api_key": "1",
+                "llm_timeout": "60",
+                "next": "/settings",
+            },
+            follow_redirects=True,
+        )
+        assert "Settings saved." in cleared.text
+        conn = db.connect(settings.database_path)
+        try:
+            active = db.effective_settings(conn, settings)
+        finally:
+            conn.close()
+        assert active.llm_api_key == ""
+
+
+def test_llm_test_route_reports_success_and_failure(settings: Settings) -> None:
+    db.init_db(settings.database_path)
+    conn = db.connect(settings.database_path)
+    try:
+        db.upsert_login(conn, "root", T0)
+        db.meta_set(conn, "setting.llm_base_url", "https://llm.example.com/v1")
+        db.meta_set(conn, "setting.llm_model", "hermes-agent")
+    finally:
+        conn.close()
+    good = FakeLlm("OK")
+    with client_for(settings, user="root", csrf="tok", llm_factory=lambda _s: good) as client:
+        response = client.post(
+            "/settings/llm/test",
+            data={"csrf": "tok", "next": "/settings"},
+            follow_redirects=True,
+        )
+    assert "LLM connection works: OK" in response.text
+    assert len(good.calls) == 1
+
+    bad = FakeLlm(LlmError("LLM returned HTTP 401: unauthorized"))
+    with client_for(settings, user="root", csrf="tok", llm_factory=lambda _s: bad) as client:
+        response = client.post(
+            "/settings/llm/test",
+            data={"csrf": "tok", "next": "/settings"},
+            follow_redirects=True,
+        )
+    assert "LLM test failed: LLM returned HTTP 401: unauthorized" in response.text
+
+
+def test_llm_test_route_needs_endpoint(settings: Settings) -> None:
+    db.init_db(settings.database_path)
+    conn = db.connect(settings.database_path)
+    try:
+        db.upsert_login(conn, "root", T0)
+    finally:
+        conn.close()
+    with client_for(settings, user="root", csrf="tok") as client:
+        response = client.post(
+            "/settings/llm/test",
+            data={"csrf": "tok", "next": "/settings"},
+            follow_redirects=True,
+        )
+    assert "Configure an LLM base URL and model first." in response.text
+
+
+def test_llm_settings_route_requires_admin(settings: Settings) -> None:
+    db.init_db(settings.database_path)
+    conn = db.connect(settings.database_path)
+    try:
+        db.upsert_login(conn, "root", T0)
+        db.upsert_login(conn, "alice", T0)
+    finally:
+        conn.close()
+    with client_for(settings, user="alice", csrf="tok") as client:
+        response = client.post(
+            "/settings/llm",
+            data={"csrf": "tok", "llm_enabled": "1", "next": "/settings"},
+        )
+        test_response = client.post("/settings/llm/test", data={"csrf": "tok", "next": "/settings"})
+    assert response.status_code == 403
+    assert test_response.status_code == 403
+
+
+def test_default_llm_factory_requires_endpoint(settings: Settings) -> None:
+    from app.main import default_llm_factory
+
+    assert default_llm_factory(settings) is None
+    client = default_llm_factory(llm_settings(settings))
+    assert client is not None
+    client.close()
+
+
+def test_recommendations_template_translations_exist() -> None:
+    from app.i18n import TRANSLATIONS
+
+    for key in (
+        "Recommendations",
+        "Recommendations (LLM)",
+        "What do you feel like listening to?",
+        "Get recommendations",
+        "Picked for you",
+        "Because you listened to {name}",
+        "More {genre}",
+        "Connect Audiobookshelf to personalise recommendations with your listening history.",
+        "LLM connection works: {reply}",
+        "Save LLM settings",
+        "Test connection",
+    ):
+        assert key in TRANSLATIONS, key
+
+
+def test_german_ui_translates_recommendations(settings: Settings) -> None:
+    db.init_db(settings.database_path)
+    conn = db.connect(settings.database_path)
+    try:
+        db.upsert_login(conn, "akadmin", T0)
+        db.set_user_preferences(conn, "akadmin", language="de", audiobook_languages="german")
+    finally:
+        conn.close()
+    with history_client(settings) as client:
+        fragment = client.get("/history/recs")
+    assert "Empfehlungen" in fragment.text
+    assert "Weil du Anna Example gehört hast" in fragment.text
+    assert "Mehr Fantasy" in fragment.text
