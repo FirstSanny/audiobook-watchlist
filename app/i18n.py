@@ -329,6 +329,7 @@ TRANSLATIONS: dict[str, str] = {
     "Clear stored token": "Gespeichertes Token löschen",
     "Save push settings": "Push-Einstellungen speichern",
     "Send test push": "Test-Push senden",
+    "Send test mail": "Test-Mail senden",
     "Audible & scanning": "Audible & Scannen",
     "Scan scheduler:": "Scan-Zeitplan:",
     "enabled": "aktiviert",
@@ -391,6 +392,8 @@ TRANSLATIONS: dict[str, str] = {
     ),
     "Push test failed: {error}": "Push-Test fehlgeschlagen: {error}",
     "Test push sent.": "Test-Push gesendet.",
+    "Mail test failed: {error}": "Mail-Test fehlgeschlagen: {error}",
+    "Test mail sent.": "Test-Mail gesendet.",
     # Validation
     "Choose author, narrator or series.": "Wähle Autor, Sprecher oder Serie.",
     "Enter a name (at most 200 characters).": ("Gib einen Namen ein (höchstens 200 Zeichen)."),

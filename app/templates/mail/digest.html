@@ -1,0 +1,124 @@
+{% extends "_layout.html" %}
+{% block title %}{{ headline }}{% endblock %}
+{% block preheader %}{{ preheader }}{% endblock %}
+{% block headline %}{{ display_headline }}{% endblock %}
+{% block subheadline %}{{ date_line }}{% endblock %}
+{% block content %}
+{% if test_notice %}
+<tr>
+  <td style="padding:0 4px 16px 4px;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+      <tr>
+        <td style="padding:11px 14px;background-color:#2a2110;border:1px solid #5a4313;border-radius:10px;font-size:13px;line-height:19px;color:#ffcf87;">{{ test_notice }}</td>
+      </tr>
+    </table>
+  </td>
+</tr>
+{% endif %}
+{% for section in sections %}
+<tr>
+  <td style="padding:0 0 18px 0;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#141821" style="background-color:#141821;border:1px solid #2c3342;border-radius:14px;">
+      <tr>
+        <td class="head-pad" style="padding:18px 22px 8px 22px;">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+            <tr>
+              <td style="font-size:12px;line-height:16px;font-weight:700;letter-spacing:1.4px;text-transform:uppercase;color:#f8991c;">{{ section.label }}</td>
+              <td align="right" style="font-size:12px;line-height:16px;">
+                <span style="display:inline-block;padding:2px 9px;border-radius:999px;background-color:#2a2110;color:#ffb347;font-weight:700;">{{ section.count }}</span>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+      {% for item in section.titles %}
+      <tr>
+        <td class="row-pad" style="padding:16px 22px;border-top:1px solid #232a37;">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+            <tr>
+              <td class="cover-cell" width="92" valign="top" style="width:92px;padding-right:16px;">
+                {% if item.cover_url %}
+                <a href="{{ item.primary_url }}" style="text-decoration:none;">
+                  <img class="cover" src="{{ item.cover_url }}" width="92" height="92" alt="" style="display:block;width:92px;height:92px;border-radius:8px;border:1px solid #2c3342;background-color:#222835;">
+                </a>
+                {% else %}
+                <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+                  <tr>
+                    <td class="cover" width="92" height="92" align="center" valign="middle" bgcolor="#222835" style="width:92px;height:92px;border-radius:8px;border:1px solid #2c3342;font-size:30px;line-height:32px;font-weight:700;color:#9aa3b2;">{{ item.cover_letter }}</td>
+                  </tr>
+                </table>
+                {% endif %}
+              </td>
+              <td valign="top">
+                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                  <tr>
+                    <td style="font-size:17px;line-height:22px;font-weight:700;color:#f2f0ec;">
+                      <a href="{{ item.watchlist_url }}" style="color:#f2f0ec;text-decoration:none;">{{ item.title }}</a>
+                    </td>
+                  </tr>
+                  {% if item.subtitle %}
+                  <tr>
+                    <td style="padding-top:2px;font-size:13px;line-height:18px;color:#9aa3b2;">{{ item.subtitle }}</td>
+                  </tr>
+                  {% endif %}
+                  {% if item.authors_line %}
+                  <tr>
+                    <td style="padding-top:5px;font-size:14px;line-height:20px;color:#d5dae3;">{{ item.authors_line }}</td>
+                  </tr>
+                  {% endif %}
+                  {% if item.narrators_line %}
+                  <tr>
+                    <td style="padding-top:1px;font-size:13px;line-height:19px;color:#9aa3b2;">{{ item.narrators_line }}</td>
+                  </tr>
+                  {% endif %}
+                  {% if item.meta_line %}
+                  <tr>
+                    <td style="padding-top:3px;font-size:13px;line-height:19px;color:#9aa3b2;">{{ item.meta_line }}</td>
+                  </tr>
+                  {% endif %}
+                  {% if item.release_line %}
+                  <tr>
+                    <td style="padding-top:3px;font-size:13px;line-height:19px;color:#9aa3b2;">
+                      {% if item.is_preorder %}<span style="display:inline-block;padding:1px 7px;border-radius:4px;background-color:#33260e;color:#ffb347;font-size:10px;line-height:15px;font-weight:700;letter-spacing:0.7px;text-transform:uppercase;">Preorder</span>&nbsp;{% endif %}{{ item.release_line }}
+                    </td>
+                  </tr>
+                  {% endif %}
+                  {% if item.buttons %}
+                  <tr>
+                    <td style="padding-top:11px;">
+                      <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+                        <tr>
+                          {% for button in item.buttons %}
+                          <td class="btn" style="padding:0 8px 4px 0;">
+                            <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+                              <tr>
+                                {% if button.primary %}
+                                <td bgcolor="#f8991c" style="border-radius:6px;">
+                                  <a href="{{ button.url }}" style="display:inline-block;padding:8px 13px;font-size:13px;line-height:16px;font-weight:700;color:#1b1205;text-decoration:none;border-radius:6px;">{{ button.label }}</a>
+                                </td>
+                                {% else %}
+                                <td bgcolor="#1a1f29" style="border-radius:6px;border:1px solid #3a4356;">
+                                  <a href="{{ button.url }}" style="display:inline-block;padding:7px 12px;font-size:13px;line-height:16px;font-weight:600;color:#e7e9ee;text-decoration:none;border-radius:6px;">{{ button.label }}</a>
+                                </td>
+                                {% endif %}
+                              </tr>
+                            </table>
+                          </td>
+                          {% endfor %}
+                        </tr>
+                      </table>
+                    </td>
+                  </tr>
+                  {% endif %}
+                </table>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+      {% endfor %}
+    </table>
+  </td>
+</tr>
+{% endfor %}
+{% endblock %}

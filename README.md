@@ -30,9 +30,10 @@ It does not download anything. It reports new titles and tracks the path from
 - Marks preorders on cover grids and clears the preorder flag on the release
   date; newly available titles trigger the same digest mail and ntfy push as new
   and arrived titles.
-- Sends one plain-text digest email when there are new titles or titles that
-  arrived in Audiobookshelf. It sends no mail when nothing changed. Optional ntfy
-  push notifications cover the same events.
+- Sends one HTML digest email (with cover images and a plain-text fallback) when
+  there are new titles, titles now available or titles that arrived in
+  Audiobookshelf. It sends no mail when nothing changed. Optional ntfy push
+  notifications cover the same events.
 - Records scan errors per watch and per scan, and sends an error email after
   three consecutive failed runs (`FAILURE_ALERT_AFTER`).
 - Provides a dark, Audible-style server-rendered UI with cover grids for new
@@ -159,7 +160,9 @@ other users get `403`. The page manages:
 
 - Users and roles (the last admin cannot be demoted).
 - Audiobookshelf URL, public browser URL, API key and library.
-- SMTP host, port, user, password, sender and recipients.
+- SMTP host, port, user, password, sender and recipients, with a **Send test
+  mail** button that sends a sample digest built from the latest watchlist
+  titles.
 - ntfy push (enabled, URL, topic, token) with a **Send test push** button.
 - Audible defaults, maximum catalogue pages and scan time/timezone. The scan
   scheduler on/off switch stays a deployment setting (`SCAN_ENABLED`).
@@ -367,6 +370,10 @@ pytest
 
 Tests run without network access: Audible JSON fixtures cover filtering and
 parsing, HTTP clients use `httpx.MockTransport`, and SMTP uses a fake server.
+Mails are rendered from `app/templates/mail/` (`_layout.html`, `digest.html`,
+`problem.html`) with table-based layouts and inline CSS so they hold up in mail
+clients; cover images use the stored Audible cover URL and fall back to an
+initial tile when a title has no cover.
 To run the app locally, create a `.env`, export it, and start
 `uvicorn app.main:create_app --factory --reload`; set `SESSION_COOKIE_SECURE=false`
 and use `http://localhost:8000` until a TLS proxy is in front.

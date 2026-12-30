@@ -92,6 +92,11 @@
     </label>
     <button type="submit" class="button">{{ t('Save mail') }}</button>
   </form>
+  <form method="post" action="/settings/mail/test" class="inline-form test-push">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="next" value="/settings">
+    <button type="submit" class="button secondary">{{ t('Send test mail') }}</button>
+  </form>
 </section>
 
 <section class="panel" id="push">

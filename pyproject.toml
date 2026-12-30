@@ -29,7 +29,7 @@ dev = [
 include = ["app*"]
 
 [tool.setuptools.package-data]
-app = ["templates/*.html", "static/*"]
+app = ["templates/*.html", "templates/mail/*.html", "static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -4,7 +4,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app import db
+from app.audible import ProductInfo
 from app.config import Settings
+from app.mailer import MailError
 from app.main import create_app
 from app.notify import NotifyError
 from tests.conftest import client_for, set_session
@@ -128,6 +130,7 @@ def test_settings_requires_admin(settings: Settings) -> None:
         posts = [
             ("/settings/abs", {"csrf": "tok"}),
             ("/settings/mail", {"csrf": "tok"}),
+            ("/settings/mail/test", {"csrf": "tok"}),
             ("/settings/push", {"csrf": "tok"}),
             ("/settings/push/test", {"csrf": "tok"}),
             ("/settings/audible", {"csrf": "tok"}),
@@ -407,6 +410,85 @@ def test_mail_push_and_audible_settings_roundtrip(settings: Settings) -> None:
         assert "SCAN_TIME" in bad_audible.text
         assert meta(settings, "setting.scan_time") == "07:15"
         assert effective(settings).audible_region == "us"
+
+
+def test_mail_test_route_reports_success_and_failure(settings: Settings, monkeypatch) -> None:
+    add_user(settings, "root", "admin")
+    conn = db.connect(settings.database_path)
+    try:
+        watch_id = db.create_watch(
+            conn,
+            kind="author",
+            name="Zogarth",
+            asin=None,
+            region="de",
+            languages="german",
+            now=T0,
+        )
+        info = ProductInfo(
+            asin="B0TEST0001",
+            title="Primal Hunter 12",
+            subtitle=None,
+            authors=("Zogarth",),
+            series_name="Primal Hunter",
+            series_asin=None,
+            sequence="12",
+            language="german",
+            release_date="2027-03-01",
+            is_preorder=True,
+            cover_url="https://covers.example.com/12.jpg",
+            audible_url="https://www.audible.de/pd/B0TEST0001",
+            narrators=("Narrator X",),
+        )
+        db.insert_title(
+            conn,
+            info,
+            watch_id=watch_id,
+            state="new",
+            abs_item_id=None,
+            notified_at=None,
+            now=T0,
+        )
+    finally:
+        conn.close()
+    calls: list[tuple[str, str, str]] = []
+
+    class FakeMailer:
+        def __init__(self, settings_arg: Settings) -> None:
+            self.settings = settings_arg
+
+        def send(self, subject: str, body: str, html_body: str | None = None) -> None:
+            calls.append((subject, body, html_body or ""))
+
+    monkeypatch.setattr("app.main.Mailer", FakeMailer)
+    with client_for(settings, user="root", csrf="tok") as client:
+        response = client.post(
+            "/settings/mail/test",
+            data={"csrf": "tok", "next": "/settings"},
+            follow_redirects=True,
+        )
+        assert "Test mail sent." in response.text
+    assert len(calls) == 1
+    subject, body, html = calls[0]
+    assert subject == "Audiobook watchlist test"
+    assert "Primal Hunter 12" in body
+    assert "Primal Hunter 12" in html
+    assert "https://covers.example.com/12.jpg" in html
+    assert "This is a test email" in html
+    assert "Test email" in html
+
+    class FailingMailer(FakeMailer):
+        def send(self, subject: str, body: str, html_body: str | None = None) -> None:
+            raise MailError("smtp down")
+
+    monkeypatch.setattr("app.main.Mailer", FailingMailer)
+    with client_for(settings, user="root", csrf="tok") as client:
+        response = client.post(
+            "/settings/mail/test",
+            data={"csrf": "tok", "next": "/settings"},
+            follow_redirects=True,
+        )
+        assert "Mail test failed: smtp down" in response.text
 
 
 def test_push_test_route_reports_success_and_failure(settings: Settings, monkeypatch) -> None:

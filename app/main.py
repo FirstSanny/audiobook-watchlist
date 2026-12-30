@@ -37,8 +37,9 @@ from .auth import create_oauth, csrf_matches, new_csrf_token
 from .catalog import AudibleClientFactory, CatalogCache
 from .config import Settings, parse_language_list
 from .i18n import SUPPORTED_LANGUAGES, translate, translate_plural
+from .mailer import Mailer, MailError, format_digest_body, format_digest_html
 from .notify import NotifyError, send_ntfy
-from .scanner import load_effective_settings, run_scan
+from .scanner import load_effective_settings, run_scan, title_payload
 
 logger = logging.getLogger(__name__)
 
@@ -2149,6 +2150,59 @@ def create_app(
                 _flash(request, "Settings saved.")
         finally:
             conn.close()
+        return RedirectResponse(target, status_code=303)
+
+    @app.post("/settings/mail/test")
+    async def settings_mail_test(request: Request) -> RedirectResponse:
+        form = await _read_form_and_csrf(request)
+        target = _next_target(form, "/settings")
+        conn = db.connect(settings.database_path)
+        try:
+            _require_admin(request, conn)
+            effective = db.effective_settings(conn, settings)
+            rows = db.list_titles(conn)[:4]
+        finally:
+            conn.close()
+        sample_titles = [title_payload(row) for row in rows]
+        if not sample_titles:
+            sample_titles = [
+                {
+                    "asin": None,
+                    "title": "Sample audiobook",
+                    "subtitle": "This is how a title looks in the digest.",
+                    "authors": ["Sample author"],
+                    "narrators": ["Sample narrator"],
+                    "series_name": "Sample series",
+                    "sequence": "1",
+                    "release_date": None,
+                    "is_preorder": False,
+                    "language": "english",
+                    "cover_url": None,
+                    "audible_url": "",
+                }
+            ]
+        mailer = Mailer(effective)
+        try:
+            mailer.send(
+                "Audiobook watchlist test",
+                format_digest_body(sample_titles, [], effective.public_url),
+                html_body=format_digest_html(
+                    sample_titles,
+                    [],
+                    effective.public_url,
+                    abs_url=effective.abs_link_base_url,
+                    timezone_name=effective.scan_timezone,
+                    test_notice=(
+                        "This is a test email. The titles below are sample content from your"
+                        " watchlist; real digests are sent only when something changes."
+                    ),
+                    headline="Test email",
+                ),
+            )
+        except MailError as exc:
+            _flash(request, "Mail test failed: {error}", "error", error=str(exc))
+        else:
+            _flash(request, "Test mail sent.")
         return RedirectResponse(target, status_code=303)
 
     @app.post("/settings/push")

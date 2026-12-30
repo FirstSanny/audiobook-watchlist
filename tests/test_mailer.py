@@ -6,8 +6,10 @@ from app.mailer import (
     Mailer,
     MailError,
     format_digest_body,
+    format_digest_html,
     format_digest_subject,
     format_error_body,
+    format_error_html,
     format_error_subject,
 )
 
@@ -116,12 +118,15 @@ def sample_title(**overrides):
         "title": "Primal Hunter 12",
         "subtitle": "Teil 12",
         "authors": ["Zogarth"],
+        "narrators": ["Narrator X"],
         "series_name": "Primal Hunter",
         "sequence": "12",
         "release_date": "2027-03-01",
         "is_preorder": True,
         "language": "german",
+        "cover_url": "https://covers.example.com/primal-hunter-12.jpg",
         "audible_url": "https://www.audible.de/pd/B0TEST0001",
+        "abs_item_id": None,
         "state": "new",
     }
     base.update(overrides)
@@ -178,6 +183,96 @@ def test_digest_body_reports_now_available_titles() -> None:
     assert "- Released Book" in body
     assert "Release: 2027-03-01 | Language: german" in body
     assert "Arrived in Audiobookshelf (" not in body
+
+
+def test_send_includes_html_alternative(settings) -> None:
+    mailer = Mailer(mail_settings(settings), smtp_cls=FakeSMTP, smtp_ssl_cls=FakeSMTPSSL)
+    mailer.send("Subject", "Plain body", html_body="<p>HTML body</p>")
+    message = FakeSMTP.instances[0].message
+    assert message.get_content_type() == "multipart/alternative"
+    parts = message.get_payload()
+    assert [part.get_content_type() for part in parts] == ["text/plain", "text/html"]
+    assert parts[0].get_content().strip() == "Plain body"
+    assert parts[1].get_content().strip() == "<p>HTML body</p>"
+
+
+def test_digest_html_contains_cards_covers_and_buttons() -> None:
+    new = sample_title()
+    released = sample_title(title="Released Book", is_preorder=False)
+    arrived = sample_title(
+        asin="B0TEST0002",
+        title="Arrived Book",
+        state="present",
+        is_preorder=False,
+        abs_item_id="item_1",
+    )
+    html = format_digest_html(
+        [new],
+        [arrived],
+        "https://watchlist.example.com",
+        released_titles=[released],
+        abs_url="https://books.example.com",
+    )
+    assert "New titles" in html and "Now available" in html
+    assert "Arrived in Audiobookshelf" in html
+    assert "1 new title, 1 title now available, 1 title arrived in Audiobookshelf" in (
+        html.replace("\u00a0", " ")
+    )
+    assert 'src="https://covers.example.com/primal-hunter-12.jpg"' in html
+    assert "by Zogarth" in html
+    assert "Narrated by Narrator X" in html
+    assert "Primal Hunter #12 · German" in html
+    assert "Releases 1 March 2027" in html
+    assert "Released 1 March 2027" in html
+    assert 'href="https://watchlist.example.com/titles/B0TEST0001"' in html
+    assert 'href="https://www.audible.de/pd/B0TEST0001"' in html
+    assert 'href="https://books.example.com/item/item_1"' in html
+    assert "Audiobookshelf</a>" in html
+    assert "https://watchlist.example.com/static/icons/icon-192.png" in html
+    assert "Primal Hunter 12 · Released Book · Arrived Book" in html
+
+
+def test_digest_html_escapes_titles_and_drops_unsafe_urls() -> None:
+    html = format_digest_html(
+        [
+            sample_title(
+                title="Danger <script>alert(1)</script>",
+                authors=["A & B"],
+                cover_url="javascript:alert(1)",
+                audible_url="javascript:alert(2)",
+            )
+        ],
+        [],
+        "https://watchlist.example.com",
+    )
+    assert "<script>alert(1)</script>" not in html
+    assert "Danger &lt;script&gt;alert(1)&lt;/script&gt;" in html
+    assert "A &amp; B" in html
+    assert "javascript:" not in html
+    assert ">D</td>" in html
+
+
+def test_digest_html_omits_audible_button_without_link() -> None:
+    html = format_digest_html(
+        [sample_title(title="Zugvögel", cover_url=None, audible_url="")],
+        [],
+        "https://watchlist.example.com",
+    )
+    assert ">Z</td>" in html
+    assert "No cover" not in html
+    assert "Audible</a>" not in html
+    assert "Open in watchlist</a>" in html
+
+
+def test_error_html_lists_escaped_entries() -> None:
+    html = format_error_html(
+        ['Author watch "<Zogarth>": HTTP 503'], "https://watchlist.example.com"
+    )
+    assert "Scan problem: 1 failing watch" in html
+    assert "Author watch &#34;&lt;Zogarth&gt;&#34;: HTTP 503" in html
+    assert "1 watched entry failed repeatedly" in html
+    assert 'href="https://watchlist.example.com/"' in html
+    assert "<strong>" not in html
 
 
 def test_error_mail_format() -> None:

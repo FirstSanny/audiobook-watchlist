@@ -25,8 +25,10 @@ from .mailer import (
     Mailer,
     MailError,
     format_digest_body,
+    format_digest_html,
     format_digest_subject,
     format_error_body,
+    format_error_html,
     format_error_subject,
 )
 from .notify import send_ntfy
@@ -165,22 +167,30 @@ def _load_abs_index(
             client.close()
 
 
-def _title_dict(row: Any) -> dict[str, Any]:
-    try:
-        authors = json.loads(row["authors"] or "[]")
-    except (TypeError, ValueError):
-        authors = []
+def title_payload(row: Any) -> dict[str, Any]:
+    """Convert a ``titles`` row into the dict shape used by the mail formatters."""
+
+    def parsed(name: str) -> list[Any]:
+        try:
+            value = json.loads(row[name] or "[]")
+        except (TypeError, ValueError):
+            return []
+        return value if isinstance(value, list) else []
+
     return {
         "asin": row["asin"],
         "title": row["title"],
         "subtitle": row["subtitle"],
-        "authors": authors if isinstance(authors, list) else [],
+        "authors": parsed("authors"),
+        "narrators": parsed("narrators"),
         "series_name": row["series_name"],
         "sequence": row["sequence"],
         "release_date": row["release_date"],
         "is_preorder": bool(row["is_preorder"]),
         "language": row["language"],
+        "cover_url": row["cover_url"],
         "audible_url": row["audible_url"],
+        "abs_item_id": row["abs_item_id"],
         "state": row["state"],
     }
 
@@ -247,6 +257,11 @@ def _send_error_mail(
         mailer.send(
             format_error_subject(len(entries)),
             format_error_body(entries, settings.public_url),
+            html_body=format_error_html(
+                entries,
+                settings.public_url,
+                timezone_name=settings.scan_timezone,
+            ),
         )
     except MailError as exc:
         _note_mail_error(conn, report, exc)
@@ -392,16 +407,28 @@ def _execute_scan(
         pending_arrived = db.pending_arrived_titles(conn)
         if pending_new or pending_released or pending_arrived:
             if mailer.configured:
+                new_payloads = [title_payload(row) for row in pending_new]
+                released_payloads = [title_payload(row) for row in pending_released]
+                arrived_payloads = [title_payload(row) for row in pending_arrived]
                 try:
                     mailer.send(
                         format_digest_subject(
                             len(pending_new), len(pending_arrived), len(pending_released)
                         ),
                         format_digest_body(
-                            [_title_dict(row) for row in pending_new],
-                            [_title_dict(row) for row in pending_arrived],
+                            new_payloads,
+                            arrived_payloads,
                             settings.public_url,
-                            released_titles=[_title_dict(row) for row in pending_released],
+                            released_titles=released_payloads,
+                        ),
+                        html_body=format_digest_html(
+                            new_payloads,
+                            arrived_payloads,
+                            settings.public_url,
+                            released_titles=released_payloads,
+                            abs_url=settings.abs_link_base_url,
+                            now=now,
+                            timezone_name=settings.scan_timezone,
                         ),
                     )
                 except MailError as exc:

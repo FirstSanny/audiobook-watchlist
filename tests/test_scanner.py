@@ -120,11 +120,13 @@ class FakeMailer:
         self.configured = configured
         self.fail = fail
         self.sent: list[tuple[str, str]] = []
+        self.html: list[str] = []
 
-    def send(self, subject: str, body: str) -> None:
+    def send(self, subject: str, body: str, html_body: str | None = None) -> None:
         if self.fail:
             raise MailError("smtp down")
         self.sent.append((subject, body))
+        self.html.append(html_body or "")
 
 
 def add_watch(
@@ -212,6 +214,10 @@ def test_first_scan_skips_old_titles_and_digests_preorder(tmp_path, settings: Se
     assert "Release: 2027-09-21 (preorder)" in body
     assert "https://watchlist.example.com/titles/B0HX65SMFS" in body
     assert "Mord im Orient-Express" not in body
+    assert len(mailer.html) == 1
+    assert "https://m.media-amazon.com/images/I/41IagjpxDtL._SL500_.jpg" in mailer.html[0]
+    assert "Poirot: Twelve New Mysteries" in mailer.html[0]
+    assert "Releases 21 September 2027" in mailer.html[0]
     assert fetch_meta(settings)["last_digest_at"] == "2026-12-25T06:30:00Z"
 
 
@@ -530,6 +536,8 @@ def test_abs_failure_is_visible_recorded_and_alerted(tmp_path, settings: Setting
     assert len(mailer.sent) == 1
     assert mailer.sent[0][0] == "Audiobook watchlist scan problem: 1 failing watch"
     assert "- Scan: connection refused" in mailer.sent[0][1]
+    assert "Scan problem: 1 failing watch" in mailer.html[0]
+    assert "Scan: connection refused" in mailer.html[0]
     meta = fetch_meta(abs_settings)
     assert meta["scan_failures"] == "4"
     assert "connection refused" in meta["last_scan_error"]
