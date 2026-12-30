@@ -125,7 +125,9 @@ The UI is a PWA and can be installed from the browser ("Add to home screen" /
   title, subtitle, author, narrators, series, ASIN and publisher, plus filters
   for time range (7/30/90/365 days), media type, device and sort order, with a
   summary line (sessions, total listening time, different titles) and
-  50-per-page navigation. `GET /history/cover/{itemId}` proxies cover images
+  50-per-page navigation. Every Audiobookshelf session page is fetched (large
+  pages, safety ceiling 20,000 sessions), so older listening history is not
+  cut off. `GET /history/cover/{itemId}` proxies cover images
   from Audiobookshelf with a private one-day cache. The page needs
   `ABS_BASE_URL` and `ABS_API_KEY` configured (on `/settings` or in the
   environment); without a matching Audiobookshelf user it explains which email

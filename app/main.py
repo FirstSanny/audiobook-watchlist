@@ -85,8 +85,9 @@ _WATCH_KINDS = frozenset({"author", "narrator", "series"})
 _NUMBER_RE = re.compile(r"^\d+(?:\.\d+)?$")
 _ITEM_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 HISTORY_PAGE_SIZE = 50
-HISTORY_FETCH_PAGE_SIZE = 250
-HISTORY_MAX_SESSIONS = 2000
+HISTORY_FETCH_PAGE_SIZE = 500
+# Safety ceiling only: every Audiobookshelf page is fetched up to this many sessions.
+HISTORY_MAX_SESSIONS = 20000
 HISTORY_USERS_TTL = 300
 HISTORY_SESSIONS_TTL = 120
 HISTORY_RANGES = (
@@ -667,7 +668,11 @@ def resolve_abs_user(
 
 
 def _fetch_abs_sessions(client: Any, user_id: str) -> list[dict[str, Any]]:
-    """Fetch listening sessions with large pages, remaining pages in parallel."""
+    """Fetch every listening session of one Audiobookshelf user.
+
+    All pages reported by the API are walked (large pages, remaining pages in
+    parallel); ``HISTORY_MAX_SESSIONS`` is only a runaway guard.
+    """
     page_size = HISTORY_FETCH_PAGE_SIZE
     max_pages = max(1, (HISTORY_MAX_SESSIONS + page_size - 1) // page_size)
     first = client.user_sessions(user_id, page=0, items_per_page=page_size)

@@ -5,6 +5,7 @@ from typing import Any
 
 from app.abs_client import AbsError
 from app.config import Settings
+from app.main import _fetch_abs_sessions
 from tests.conftest import client_for
 
 
@@ -472,3 +473,12 @@ def test_history_shell_loads_rows_asynchronously(settings: Settings) -> None:
         assert 'class="history-row"' in fragment.text
         assert "<!doctype html>" not in fragment.text.lower()
         assert fake.session_calls == [("u-email", 0)]
+
+
+def test_listening_history_fetches_every_session_beyond_the_old_cap() -> None:
+    sessions = [{"id": f"s{index:05d}"} for index in range(2505)]
+    fake = FakeHistoryAbs(users=USERS, sessions={"u-email": sessions})
+    fetched = _fetch_abs_sessions(fake, "u-email")
+    assert len(fetched) == 2505
+    # Five full pages of 500 plus the trailing five sessions.
+    assert sorted(fake.session_calls) == [("u-email", page) for page in range(6)]
