@@ -482,6 +482,41 @@ def test_composite_abs_genres_are_split_for_prompts_and_rails(settings: Settings
     assert [info.asin for info in rails[-1].titles] == ["B0GENRE001"]
 
 
+def test_genre_rail_prefers_the_specific_subcategory(settings: Settings) -> None:
+    tree = [
+        {
+            "id": "999",
+            "name": "Literatur & Belletristik",
+            "children": [{"id": "998", "name": "Klassiker", "children": []}],
+        },
+        {
+            "id": "18571910011",
+            "name": "Science Fiction & Fantasy",
+            "children": [{"id": "18571911011", "name": "Fantasy", "children": []}],
+        },
+    ]
+    session = make_session("s1", title="Buch", author="Anna Example", time_listening=600)
+    session["mediaMetadata"]["genres"] = ["Belletristik, Fantasy"]
+    profile = recommender.build_history_profile([session])
+    assert [name for name, _ in profile.genres][:2] == ["Belletristik", "Fantasy"]
+    catalogue = FakeCatalog(
+        categories=tree,
+        category_results={
+            ("18571911011", "AvgRating", 0): [catalog_product("B0GENRE001", "Genretitel")],
+            ("999", "AvgRating", 0): [catalog_product("B0GENERIC1", "Belletristik-Titel")],
+        },
+    )
+    rails = recommender.history_rails(
+        settings,
+        profile,
+        excluded=set(),
+        client_factory=lambda _settings: catalogue,
+        cache=None,
+    )
+    assert rails[-1].params == {"genre": "Fantasy"}
+    assert [info.asin for info in rails[-1].titles] == ["B0GENRE001"]
+
+
 def test_find_category_by_name_matches_children_and_fuzzy() -> None:
     assert recommender.find_category_by_name(CATEGORY_TREE, "Fantasy")["id"] == "18571911011"
     assert (

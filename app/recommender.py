@@ -746,14 +746,20 @@ def history_rails(
         categories = (
             catalog.category_tree(settings, client_factory=client_factory, cache=cache) or []
         )
+        chosen: tuple[dict[str, Any], bool, str] | None = None
         for genre, _ in profile.genres:
-            category = None
             for token in [part.strip() for part in genre.split(",") if part.strip()]:
-                category = find_category_by_name(categories, token)
-                if category is not None:
-                    break
-            if category is None:
-                continue
+                found = category_matches(categories, token)
+                if not found:
+                    continue
+                category, specific = found[0]
+                if chosen is None or (specific and not chosen[1]):
+                    chosen = (category, specific, genre)
+                break
+            if chosen is not None and chosen[1]:
+                break
+        if chosen is not None:
+            category, _specific, genre = chosen
             titles = keep(
                 catalog.browse_titles(
                     settings,
@@ -766,26 +772,43 @@ def history_rails(
             )
             if titles:
                 rails.append(Rail(label="More {genre}", params={"genre": genre}, titles=titles))
-            break
     return rails
+
+
+def category_matches(
+    categories: list[dict[str, Any]], name: str
+) -> list[tuple[dict[str, Any], bool]]:
+    """Categories matching a genre name, most specific first.
+
+    The boolean marks a child (subcategory) match: ``Fantasy`` is a child of
+    ``Science Fiction & Fantasy`` and therefore the better target for a genre shelf.
+    """
+    wanted = " ".join(str(name or "").split()).casefold()
+    if not wanted:
+        return []
+    exact_child: list[tuple[dict[str, Any], bool]] = []
+    exact_top: list[tuple[dict[str, Any], bool]] = []
+    partial_child: list[tuple[dict[str, Any], bool]] = []
+    partial_top: list[tuple[dict[str, Any], bool]] = []
+    for category in categories or []:
+        top_name = _category_name(category)
+        if top_name == wanted:
+            exact_top.append((category, False))
+        elif wanted in top_name or (top_name and top_name in wanted):
+            partial_top.append((category, False))
+        for child in category.get("children") or []:
+            child_name = _category_name(child)
+            if child_name == wanted:
+                exact_child.append((child, True))
+            elif wanted in child_name or (child_name and child_name in wanted):
+                partial_child.append((child, True))
+    return exact_child + exact_top + partial_child + partial_top
 
 
 def find_category_by_name(categories: list[dict[str, Any]], name: str) -> dict[str, Any] | None:
     """Match a genre name against top-level and child category names."""
-    wanted = " ".join(str(name or "").split()).casefold()
-    if not wanted:
-        return None
-    for category in categories or []:
-        if _category_name(category) == wanted:
-            return category
-    for category in categories or []:
-        for child in category.get("children") or []:
-            if _category_name(child) == wanted:
-                return child
-    for category in categories or []:
-        if wanted in _category_name(category) or _category_name(category) in wanted:
-            return category
-    return None
+    matches = category_matches(categories, name)
+    return matches[0][0] if matches else None
 
 
 def _category_name(category: dict[str, Any]) -> str:
