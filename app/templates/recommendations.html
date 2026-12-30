@@ -34,6 +34,20 @@
     {% endif %}
   {% endif %}
 
+  {% if reco_library %}
+  <div class="discover-section reco-rail reco-library">
+    <div class="section-head">
+      <h3 class="reco-rail-title">{{ t('In Audiobookshelf, not listened yet') }}</h3>
+      <p class="muted reco-library-count">{{ t('{count} unlistened titles in your library', count=reco_library_total) }}</p>
+    </div>
+    <div class="card-rail">
+      {% for item in reco_library %}
+      {% include "_library_card.html" %}
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+
   {% if reco_rails %}
   <div class="reco-rails">
     {% for rail in reco_rails %}

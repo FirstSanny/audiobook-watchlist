@@ -1,0 +1,21 @@
+<article class="card">
+  {% if item.url %}<a class="card-link" href="{{ item.url }}">{% else %}<div class="card-link">{% endif %}
+    <div class="cover-wrap">
+      {% if item.has_cover %}
+      <img class="cover" src="{{ item.cover_url }}" alt="" loading="lazy">
+      {% else %}
+      <div class="cover cover-placeholder" aria-hidden="true">{{ item.cover_letter }}</div>
+      {% endif %}
+      <span class="cover-badges" aria-hidden="true">
+        <span class="cover-badges-left">
+          <span class="badge badge-present cover-tag cover-tag-left"><span class="cover-tag-text">{{ t('In Audiobookshelf') }}</span></span>
+        </span>
+      </span>
+    </div>
+    <div class="card-body">
+      <h3 class="card-title">{{ item.title }}</h3>
+      {% if item.authors_text %}<p class="card-authors">{{ item.authors_text }}</p>{% endif %}
+      {% if item.series_text %}<p class="card-release">{{ item.series_text }}</p>{% endif %}
+    </div>
+  {% if item.url %}</a>{% else %}</div>{% endif %}
+</article>

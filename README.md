@@ -152,6 +152,15 @@ The UI is a PWA and can be installed from the browser ("Add to home screen" /
   An empty wish asks the model to recommend from the listening history alone.
   Results are cached for ten minutes per user, wish and history; LLM errors are
   shown in the panel and the history shelves stay visible.
+- The same panel carries an **In Audiobookshelf, not listened yet** shelf: titles
+  from the configured Audiobookshelf library that have no listening session for
+  this user. Series the listener is already into come first, then the most
+  recently added titles; the heading shows how many unlistened titles the
+  library holds. Library items live in a five-minute cache, cards link to the
+  Audiobookshelf item (`ABS_PUBLIC_URL`, falling back to `ABS_BASE_URL`) and use
+  the existing `/history/cover/<itemId>` proxy. Catalogue picks and history
+  shelves skip titles that the shelf already shows (same normalized title and
+  author), so a book the listener owns never appears twice.
 - `GET /discover?q=` searches the live Audible catalogue (titles, authors,
   narrators, series). Results show a title grid and entity chips for authors,
   narrators and series linking to their pages, each with a small follow/unfollow

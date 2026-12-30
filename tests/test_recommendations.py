@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from datetime import date
+from typing import Any
 
 import httpx
 import pytest
@@ -543,16 +544,43 @@ def history_fake() -> FakeHistoryAbs:
     return FakeHistoryAbs(users=USERS, sessions={"u-email": sessions})
 
 
-def history_client(settings: Settings, *, llm_factory=None):
+def history_client(settings: Settings, *, llm_factory=None, abs_fake=None):
     return client_for(
         settings,
         user="akadmin",
         csrf="tok",
         email="ale.bartsch@gmail.com",
         audible_factory=lambda _settings: fantasy_catalogue(),
-        abs_factory=lambda _settings: history_fake(),
+        abs_factory=lambda _settings: abs_fake or history_fake(),
         llm_factory=llm_factory,
     )
+
+
+def abs_item(
+    item_id: str,
+    title: str,
+    *,
+    author: str = "Anna Example",
+    asin: str = "",
+    series: str = "",
+    added_at: int = 1_700_000_000_000,
+    cover: bool = True,
+) -> dict[str, Any]:
+    return {
+        "id": item_id,
+        "mediaType": "book",
+        "addedAt": added_at,
+        "media": {
+            "coverPath": f"/metadata/items/{item_id}/cover.jpg" if cover else None,
+            "duration": 36000.0,
+            "metadata": {
+                "title": title,
+                "authorName": author,
+                "asin": asin,
+                "seriesName": series,
+            },
+        },
+    }
 
 
 def test_recs_fragment_requires_login(settings: Settings) -> None:
@@ -669,6 +697,255 @@ def test_empty_wish_runs_history_only_recommendation(settings: Settings) -> None
         fragment = client.get("/history/recs?wish=")
     assert "aus dem Verlauf" in fragment.text
     assert "no wish" in user_prompt(llm.calls[0]).lower()
+
+
+def test_library_items_from_abs_parses_minified_items() -> None:
+    items = [
+        abs_item(
+            "item-1",
+            "Band 1",
+            asin="b0lib00001",
+            series="Drachenwacht",
+            added_at=1_700_000_000_000,
+        ),
+        abs_item("item-2", "Ohne Cover", cover=False),
+        {"id": "item-3", "mediaType": "podcast", "media": {"metadata": {"title": "Cast"}}},
+        {"id": "item-4", "mediaType": "book", "media": {"metadata": {"title": ""}}},
+        {"id": "", "mediaType": "book", "media": {"metadata": {"title": "Kein Id"}}},
+    ]
+    parsed = recommender.library_items_from_abs(items)
+    assert [entry.item_id for entry in parsed] == ["item-1", "item-2"]
+    first = parsed[0]
+    assert first.title == "Band 1"
+    assert first.authors == ("Anna Example",)
+    assert first.asin == "B0LIB00001"
+    assert first.series_name == "Drachenwacht"
+    assert first.has_cover is True
+    assert first.added_at == pytest.approx(1_700_000_000.0)
+    assert first.duration_seconds == pytest.approx(36000.0)
+    assert parsed[1].has_cover is False
+
+
+def test_unheard_items_skips_listened_titles_by_item_and_asin() -> None:
+    sessions = [
+        make_session("s1", title="Gehoert per ID", asin="B0HEARD001", library_item_id="item-heard"),
+        make_session(
+            "s2", title="Gehoert per ASIN", asin="B0HEARD002", library_item_id="item-other"
+        ),
+    ]
+    library = [
+        recommender.LibraryItem(item_id="item-heard", title="Gehoert per ID"),
+        recommender.LibraryItem(item_id="item-x", title="Gehoert per ASIN", asin="B0HEARD002"),
+        recommender.LibraryItem(item_id="item-a", title="Neu", added_at=200.0),
+        recommender.LibraryItem(item_id="item-b", title="Alt", added_at=100.0),
+    ]
+    shelf, total = recommender.unheard_items(library, sessions)
+    assert total == 2
+    assert [item.item_id for item in shelf] == ["item-a", "item-b"]
+
+    shelf, total = recommender.unheard_items(library, sessions, limit=1)
+    assert total == 2
+    assert [item.item_id for item in shelf] == ["item-a"]
+
+
+def test_unheard_items_prefers_series_continuations() -> None:
+    profile = recommender.build_history_profile(
+        [
+            make_session(
+                "s1",
+                title="Band 1",
+                author="Anna Example",
+                series=[{"name": "Drachenwacht", "sequence": "1"}],
+            )
+        ]
+    )
+    names = recommender.profile_series_names(profile)
+    assert names == {"drachenwacht"}
+    library = [
+        recommender.LibraryItem(item_id="item-new", title="Ganz neu", added_at=900.0),
+        recommender.LibraryItem(
+            item_id="item-s",
+            title="Band 2",
+            series_name="Drachenwacht",
+            added_at=10.0,
+        ),
+    ]
+    shelf, total = recommender.unheard_items(library, [], series_names=names)
+    assert total == 2
+    assert [item.item_id for item in shelf] == ["item-s", "item-new"]
+
+
+def test_unheard_title_keys_covers_the_whole_library() -> None:
+    sessions = [
+        make_session("s1", title="Gehoert", asin="B0HEARD001", library_item_id="item-heard")
+    ]
+    library = [
+        recommender.LibraryItem(item_id="item-heard", title="Gehoert", authors=("Anna Example",)),
+        recommender.LibraryItem(
+            item_id="item-a", title="Der Kampf des Drachen", authors=("Zogarth",), asin="B0X"
+        ),
+        recommender.LibraryItem(item_id="item-b", title="Gehoert per ASIN", asin="B0HEARD001"),
+    ]
+    keys = recommender.unheard_title_keys(library, sessions)
+    assert keys == {recommender.title_identity("Der Kampf des Drachen", ["Zogarth"])}
+    assert recommender.title_identity("  Der  Kampf-des Drachen! ", ["Zogarth"]) in keys
+
+
+def test_heard_keys_ignores_podcasts() -> None:
+    sessions = [
+        make_session("p1", title="Cast", media_type="podcast", library_item_id="item-pod"),
+        make_session("b1", title="Buch", asin="B0HEARD001", library_item_id="item-book"),
+    ]
+    item_ids, asins = recommender.heard_keys(sessions)
+    assert item_ids == {"item-book"}
+    assert asins == {"B0HEARD001"}
+
+
+def test_recs_fragment_lists_unheard_library_titles(settings: Settings) -> None:
+    active = settings.model_copy(
+        update={
+            "abs_base_url": "http://abs.example.com",
+            "abs_api_key": "abs-key",
+            "abs_public_url": "https://books.example.com",
+        }
+    )
+    sessions = [
+        make_session(
+            "s1",
+            title="Dragon Wardens",
+            author="Anna Example",
+            asin="B0HEARD001",
+            series=[{"name": "Drachenwacht", "sequence": "1"}],
+            days_ago=1,
+            time_listening=3600,
+        )
+    ]
+    fake_abs = FakeHistoryAbs(
+        users=USERS,
+        sessions={"u-email": sessions},
+        items=[
+            abs_item("item-heard", "Dragon Wardens", asin="B0HEARD001"),
+            abs_item(
+                "item-next",
+                "Drachenwacht 2",
+                series="Drachenwacht",
+                asin="B0LIB00002",
+                added_at=1_700_000_000_000,
+            ),
+            abs_item(
+                "item-fresh",
+                "Frisches Regal",
+                asin="B0LIB00003",
+                added_at=1_800_000_000_000,
+            ),
+            {"id": "item-pod", "mediaType": "podcast", "media": {"metadata": {"title": "Cast"}}},
+        ],
+    )
+    with history_client(active, abs_fake=fake_abs) as client:
+        fragment = client.get("/history/recs")
+    assert fragment.status_code == 200
+    assert "In Audiobookshelf, not listened yet" in fragment.text
+    assert "2 unlistened titles in your library" in fragment.text
+    shelf = fragment.text.split("not listened yet", 1)[1]
+    assert "Drachenwacht 2" in shelf
+    assert "Frisches Regal" in shelf
+    assert shelf.index("Drachenwacht 2") < shelf.index("Frisches Regal")
+    assert "item-heard" not in shelf
+    assert "item-pod" not in shelf
+    assert 'src="/history/cover/item-next"' in shelf
+    assert 'href="https://books.example.com/item/item-next"' in shelf
+    assert "Anna Example" in shelf
+    assert fake_abs.item_calls == ["lib-1"]
+
+
+def test_recs_fragment_library_shelf_uses_catalogue_link_without_public_url(
+    settings: Settings,
+) -> None:
+    active = settings.model_copy(
+        update={"abs_base_url": "http://abs.example.com", "abs_api_key": "abs-key"}
+    )
+    fake_abs = history_fake()
+    fake_abs.items = [abs_item("item-plain", "Ohne ABS-URL", asin="B0LIB00009")]
+    with history_client(active, abs_fake=fake_abs) as client:
+        fragment = client.get("/history/recs")
+    shelf = fragment.text.split("not listened yet", 1)[1]
+    # Without ABS_PUBLIC_URL the ABS_BASE_URL fallback is used, like everywhere else.
+    assert 'href="http://abs.example.com/item/item-plain"' in shelf
+
+
+def test_recs_fragment_survives_library_failure(settings: Settings) -> None:
+    fake_abs = history_fake()
+    fake_abs.fail_items = True
+    with history_client(settings, abs_fake=fake_abs) as client:
+        fragment = client.get("/history/recs")
+    assert fragment.status_code == 200
+    assert "Because you listened to Anna Example" in fragment.text
+    assert "not listened yet" not in fragment.text
+
+
+def test_recs_fragment_without_history_hides_library_shelf(settings: Settings) -> None:
+    unconfigured = settings.model_copy(update={"abs_base_url": "", "abs_api_key": ""})
+    with client_for(unconfigured, user="akadmin", csrf="tok") as client:
+        fragment = client.get("/history/recs")
+    assert fragment.status_code == 200
+    assert "not listened yet" not in fragment.text
+    assert "unlistened titles" not in fragment.text
+
+
+def test_recs_fragment_drops_titles_already_in_the_library_shelf(settings: Settings) -> None:
+    active = llm_settings(settings)
+    sessions = [
+        make_session(
+            "s1",
+            title="Dragon Wardens",
+            author="Anna Example",
+            asin="B0HEARD001",
+            series=[{"name": "Drachenwacht", "sequence": "1"}],
+            days_ago=1,
+            time_listening=3600,
+        )
+    ]
+    fake_abs = FakeHistoryAbs(
+        users=USERS,
+        sessions={"u-email": sessions},
+        items=[
+            abs_item("item-heard", "Dragon Wardens", asin="B0HEARD001"),
+            abs_item("item-dup", "Der Kampf des Drachen", author="Zogarth", asin="B0LIBP0001"),
+        ],
+    )
+    llm = FakeLlm(
+        json.dumps({"categories": ["18571911011"], "keywords": [], "authors": ["Anna Example"]}),
+        json.dumps(
+            {
+                "picks": [
+                    {"asin": "B0RANK0001", "reason": "steht schon im Regal"},
+                    {"asin": "B0AUTHOR01", "reason": "wirklich neu"},
+                ]
+            }
+        ),
+    )
+    with history_client(active, llm_factory=lambda _settings: llm, abs_fake=fake_abs) as client:
+        fragment = client.get("/history/recs?wish=Fantasy")
+    assert "wirklich neu" in fragment.text
+    assert "steht schon im Regal" not in fragment.text
+    # The library title is shown once, in the shelf, not again as a pick.
+    assert fragment.text.count("Der Kampf des Drachen") == 1
+    shelf = fragment.text.split("not listened yet", 1)[1]
+    assert "Der Kampf des Drachen" in shelf
+    assert "Neues von Anna" in fragment.text
+
+
+def test_recs_fragment_drops_rail_titles_that_sit_in_the_library(settings: Settings) -> None:
+    fake_abs = history_fake()
+    fake_abs.items = [
+        abs_item("item-heard", "Dragon Wardens", asin="B0HEARD001"),
+        abs_item("item-dup", "Neues von Anna", author="Zogarth", asin="B0LIBR0001"),
+    ]
+    with history_client(settings, abs_fake=fake_abs) as client:
+        fragment = client.get("/history/recs")
+    assert "Because you listened to Anna Example" not in fragment.text
+    assert "Der Kampf des Drachen" in fragment.text
+    assert fragment.text.count("Neues von Anna") == 1
 
 
 def test_settings_page_shows_llm_section(settings: Settings) -> None:

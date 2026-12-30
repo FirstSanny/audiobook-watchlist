@@ -91,6 +91,7 @@ HISTORY_FETCH_PAGE_SIZE = 500
 HISTORY_MAX_SESSIONS = 20000
 HISTORY_USERS_TTL = 300
 HISTORY_SESSIONS_TTL = 120
+HISTORY_LIBRARY_TTL = 300
 RECO_CACHE_SECONDS = 600
 HISTORY_RANGES = (
     ("all", "All time"),
@@ -496,6 +497,51 @@ def _catalog_title_view(
     }
 
 
+def _library_title_keys(context: dict[str, Any]) -> set[tuple[str, str]]:
+    """Identities of the titles shown in the unlistened library shelf."""
+    return {
+        recommender.title_identity(view.get("title") or "", view.get("authors") or [])
+        for view in context.get("reco_library") or []
+    }
+
+
+def _drop_title_keys(
+    views: list[dict[str, Any]], keys: set[tuple[str, str]]
+) -> list[dict[str, Any]]:
+    if not keys:
+        return views
+    return [
+        view
+        for view in views
+        if recommender.title_identity(view.get("title") or "", view.get("authors") or [])
+        not in keys
+    ]
+
+
+def _abs_item_view(
+    item: recommender.LibraryItem,
+    *,
+    abs_link_base: str = "",
+) -> dict[str, Any]:
+    """Card view for a title that is already in Audiobookshelf."""
+    abs_url = f"{abs_link_base}/item/{item.item_id}" if abs_link_base else ""
+    title_text = item.title.strip()
+    return {
+        "item_id": item.item_id,
+        "asin": item.asin,
+        "title": item.title,
+        "authors": list(item.authors),
+        "authors_text": ", ".join(item.authors),
+        "series_name": item.series_name,
+        "series_text": item.series_name,
+        "cover_letter": title_text[:1].upper() or "?",
+        "has_cover": item.has_cover,
+        "cover_url": f"/history/cover/{item.item_id}" if item.has_cover else "",
+        "abs_url": abs_url,
+        "url": abs_url or (f"/titles/{item.asin}" if item.asin else ""),
+    }
+
+
 def _merge_title_views(
     local_views: list[dict[str, Any]], catalog_views: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -666,6 +712,22 @@ def _cached_abs_users(request: Request, client: Any, active: Settings) -> list[d
         raise AbsError("Audiobookshelf users response is invalid")
     cache.set(key, users, HISTORY_USERS_TTL)
     return users
+
+
+def _cached_abs_library_items(request: Request, client: Any, active: Settings) -> list[Any]:
+    """Audiobookshelf library titles (all of them), cached for a few minutes."""
+    cache = request.app.state.history_cache
+    key = ("abs_library_items", active.abs_base_url, active.abs_library)
+    cached = cache.get(key, HISTORY_LIBRARY_TTL)
+    if isinstance(cached, list):
+        return cached
+    library = client.resolve_library(active.abs_library)
+    library_id = str(library.get("id") or "")
+    if not library_id:
+        raise AbsError("Audiobookshelf library has no id")
+    items = recommender.library_items_from_abs(client.list_items(library_id))
+    cache.set(key, items, HISTORY_LIBRARY_TTL)
+    return items
 
 
 def resolve_abs_user(
@@ -1246,6 +1308,7 @@ def create_app(
         excluded: set[str],
         abs_index: AbsIndex,
         user: str,
+        library_keys: set[tuple[str, str]] | frozenset[tuple[str, str]] = frozenset(),
     ) -> None:
         """Ask the LLM once per wish/profile and store the resulting card views in context."""
         cache = request.app.state.reco_cache
@@ -1281,6 +1344,10 @@ def create_app(
             )
             view["reason"] = pick.reason
             titles.append(view)
+        # Titles the listener already owns sit in the library shelf, not in the picks.
+        titles = _drop_title_keys(titles, set(library_keys) | _library_title_keys(context))
+        if result.picks and not titles:
+            context["reco_note"] = ""
         context["reco_titles"] = titles
         rails: list[dict[str, Any]] = []
         for rail in context.get("reco_rails") or []:
@@ -3093,8 +3160,34 @@ def create_app(
                 "reco_error": "",
                 "reco_note": "",
                 "reco_rails": [],
+                "reco_library": [],
+                "reco_library_total": 0,
             }
         )
+        library_keys: set[tuple[str, str]] = set()
+        if history_ok:
+            library_items: list[recommender.LibraryItem] = []
+            client, owned = _abs_client(request, active)
+            if client is not None:
+                try:
+                    library_items = _cached_abs_library_items(request, client, active)
+                except AbsError:
+                    library_items = []
+                finally:
+                    _close_abs_client(client, owned)
+            excluded.update(item.asin.upper() for item in library_items if item.asin)
+            shelf, total = recommender.unheard_items(
+                library_items,
+                sessions,
+                series_names=recommender.profile_series_names(profile),
+            )
+            context["reco_library"] = [
+                _abs_item_view(item, abs_link_base=active.abs_link_base_url) for item in shelf
+            ]
+            context["reco_library_total"] = total
+            library_keys = _library_title_keys(context) | recommender.unheard_title_keys(
+                library_items, sessions
+            )
         if not profile.empty:
             rails = recommender.history_rails(
                 active,
@@ -3103,11 +3196,10 @@ def create_app(
                 client_factory=request.app.state.audible_factory,
                 cache=request.app.state.catalog_cache,
             )
-            context["reco_rails"] = [
-                {
-                    "label": rail.label,
-                    "params": rail.params,
-                    "titles": [
+            context["reco_rails"] = []
+            for rail in rails:
+                views = _drop_title_keys(
+                    [
                         _catalog_title_view(
                             info,
                             lang,
@@ -3116,9 +3208,12 @@ def create_app(
                         )
                         for info in rail.titles
                     ],
-                }
-                for rail in rails
-            ]
+                    library_keys,
+                )
+                if views:
+                    context["reco_rails"].append(
+                        {"label": rail.label, "params": rail.params, "titles": views}
+                    )
         if wish_requested and active.llm_configured:
             client, owned = _llm_client(request, active)
             try:
@@ -3134,6 +3229,7 @@ def create_app(
                         excluded=excluded,
                         abs_index=abs_index,
                         user=current_user,
+                        library_keys=library_keys,
                     )
             finally:
                 _close_llm_client(client, owned)

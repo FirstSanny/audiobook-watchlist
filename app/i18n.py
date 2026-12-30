@@ -459,6 +459,8 @@ TRANSLATIONS: dict[str, str] = {
     "Connect Audiobookshelf to personalise recommendations with your listening history.": (
         "Verbinde Audiobookshelf, um Empfehlungen mit deinem Hörverlauf zu personalisieren."
     ),
+    "In Audiobookshelf, not listened yet": "In Audiobookshelf, noch nicht gehört",
+    "{count} unlistened titles in your library": "{count} ungehörte Titel in deiner Bibliothek",
     "An OpenAI-compatible chat endpoint suggests titles for a free-text wish. It receives the "
     "listening history, the Audible category tree and real catalogue titles as candidates.": (
         "Ein OpenAI-kompatibler Chat-Endpunkt schlägt Titel zu einem Freitext-Wunsch vor. Er "

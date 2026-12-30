@@ -27,6 +27,7 @@ import httpx
 from . import catalog
 from .audible import ProductInfo
 from .config import Settings, parse_language_list
+from .textnorm import normalize_text, normalize_title
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +44,7 @@ AUTHOR_FETCH_LIMIT = 12
 CANDIDATE_LIMIT = 40
 PICK_LIMIT = 8
 RAIL_LIMIT = 6
+LIBRARY_SHELF_LIMIT = 12
 MAX_WISH_LENGTH = 500
 DESCRIPTION_CLIP = 200
 REASON_CLIP = 240
@@ -773,6 +775,147 @@ def history_rails(
             if titles:
                 rails.append(Rail(label="More {genre}", params={"genre": genre}, titles=titles))
     return rails
+
+
+@dataclass(frozen=True)
+class LibraryItem:
+    """One Audiobookshelf library title (minified ``/api/libraries/<id>/items`` shape)."""
+
+    item_id: str
+    title: str
+    authors: tuple[str, ...] = ()
+    asin: str = ""
+    series_name: str = ""
+    added_at: float = 0.0
+    has_cover: bool = False
+    duration_seconds: float = 0.0
+
+
+def _split_names(value: Any) -> list[str]:
+    text = str(value or "").strip()
+    if not text:
+        return []
+    return [part.strip() for part in text.split(",") if part.strip()]
+
+
+def library_items_from_abs(items: list[dict[str, Any]]) -> list[LibraryItem]:
+    """Parse Audiobookshelf library items (minified) into :class:`LibraryItem` rows."""
+    result: list[LibraryItem] = []
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        media_type = str(item.get("mediaType") or "").strip().lower()
+        if media_type and media_type != "book":
+            continue
+        item_id = str(item.get("id") or "").strip()
+        media = item.get("media") if isinstance(item.get("media"), dict) else {}
+        meta = media.get("metadata") if isinstance(media.get("metadata"), dict) else {}
+        title = str(meta.get("title") or "").strip()
+        if not item_id or not title:
+            continue
+        authors = _names(meta.get("authors")) or _split_names(meta.get("authorName"))
+        added = item.get("addedAt")
+        added_at = float(added) / 1000.0 if isinstance(added, (int, float)) and added > 0 else 0.0
+        result.append(
+            LibraryItem(
+                item_id=item_id,
+                title=title,
+                authors=tuple(authors),
+                asin=str(meta.get("asin") or "").strip().upper(),
+                series_name=str(meta.get("seriesName") or "").strip(),
+                added_at=added_at,
+                has_cover=bool(str(media.get("coverPath") or "").strip()),
+                duration_seconds=_seconds(media.get("duration")),
+            )
+        )
+    return result
+
+
+def heard_keys(sessions: list[dict[str, Any]]) -> tuple[set[str], set[str]]:
+    """Library item ids and ASINs the listener already has sessions for."""
+    item_ids: set[str] = set()
+    asins: set[str] = set()
+    for session in sessions or []:
+        if not isinstance(session, dict):
+            continue
+        media_type = str(session.get("mediaType") or "").strip().lower()
+        if media_type and media_type != "book":
+            continue
+        item_id = str(session.get("libraryItemId") or "").strip()
+        if item_id:
+            item_ids.add(item_id.casefold())
+        asin = str(_metadata(session).get("asin") or "").strip().upper()
+        if asin:
+            asins.add(asin)
+    return item_ids, asins
+
+
+def title_identity(title: Any, authors: Any = ()) -> tuple[str, str]:
+    """Rough identity of a book across Audiobookshelf and the Audible catalogue."""
+    names = [str(name) for name in (authors or []) if str(name or "").strip()]
+    return (
+        normalize_title(str(title or "")),
+        normalize_text(names[0]) if names else "",
+    )
+
+
+def _series_key(name: Any) -> str:
+    return " ".join(str(name or "").split()).split(" #")[0].strip().casefold()
+
+
+def profile_series_names(profile: HistoryProfile) -> set[str]:
+    """Series names from the listened titles, lower-cased and without sequence."""
+    names: set[str] = set()
+    for title in profile.titles:
+        for entry in title.get("series") or []:
+            key = _series_key(entry)
+            if key:
+                names.add(key)
+    return names
+
+
+def unheard_items(
+    library: list[LibraryItem],
+    sessions: list[dict[str, Any]],
+    *,
+    series_names: set[str] | frozenset[str] = frozenset(),
+    limit: int = LIBRARY_SHELF_LIMIT,
+) -> tuple[list[LibraryItem], int]:
+    """Library titles without any listening session.
+
+    Series the listener is already into come first, then the most recently added
+    titles. Returns the shelf and the total number of unlistened library titles.
+    """
+    heard_ids, heard_asins = heard_keys(sessions)
+    unheard: list[LibraryItem] = []
+    for item in library:
+        if item.item_id.casefold() in heard_ids:
+            continue
+        if item.asin and item.asin.upper() in heard_asins:
+            continue
+        unheard.append(item)
+
+    def sort_key(item: LibraryItem) -> tuple[int, float, str]:
+        continuation = bool(item.series_name) and _series_key(item.series_name) in series_names
+        return (0 if continuation else 1, -item.added_at, item.title.casefold())
+
+    unheard.sort(key=sort_key)
+    return unheard[:limit], len(unheard)
+
+
+def unheard_title_keys(
+    library: list[LibraryItem], sessions: list[dict[str, Any]]
+) -> set[tuple[str, str]]:
+    """Identities of every unlistened library title (not just the capped shelf)."""
+    heard_ids, heard_asins = heard_keys(sessions)
+    keys: set[tuple[str, str]] = set()
+    for item in library:
+        if item.item_id.casefold() in heard_ids:
+            continue
+        if item.asin and item.asin.upper() in heard_asins:
+            continue
+        keys.add(title_identity(item.title, item.authors))
+    return keys
 
 
 def category_matches(

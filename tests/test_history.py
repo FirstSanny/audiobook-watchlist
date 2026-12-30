@@ -18,19 +18,25 @@ class FakeHistoryAbs:
         users: list[dict[str, Any]] | None = None,
         sessions: dict[str, list[dict[str, Any]]] | None = None,
         covers: dict[str, bytes] | None = None,
+        items: list[dict[str, Any]] | None = None,
         fail_users: bool = False,
         fail_sessions: bool = False,
         fail_cover: bool = False,
+        fail_items: bool = False,
     ) -> None:
         self.users = users or []
         self.sessions = sessions or {}
         self.covers = covers or {}
+        self.items = items or []
         self.fail_users = fail_users
         self.fail_sessions = fail_sessions
         self.fail_cover = fail_cover
+        self.fail_items = fail_items
         self.user_calls = 0
         self.session_calls: list[tuple[str, int]] = []
         self.cover_calls: list[str] = []
+        self.library_calls = 0
+        self.item_calls: list[str] = []
 
     def list_users(self) -> list[dict[str, Any]]:
         self.user_calls += 1
@@ -52,6 +58,20 @@ class FakeHistoryAbs:
             "itemsPerPage": items_per_page,
             "sessions": sessions[start : start + items_per_page],
         }
+
+    def resolve_library(self, setting: str) -> dict[str, Any]:
+        self.library_calls += 1
+        if self.fail_items:
+            raise AbsError("library unavailable")
+        return {"id": "lib-1", "name": "Books", "mediaType": "book"}
+
+    def list_items(
+        self, library_id: str, *, page_size: int = 100, max_pages: int = 100
+    ) -> list[dict[str, Any]]:
+        self.item_calls.append(library_id)
+        if self.fail_items:
+            raise AbsError("library items unavailable")
+        return [dict(item) for item in self.items]
 
     def cover(self, item_id: str) -> bytes | None:
         self.cover_calls.append(item_id)
