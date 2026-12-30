@@ -137,6 +137,7 @@ def add_watch(
     asin: str | None = None,
     region: str = "de",
     languages: str = "german,english",
+    owner: str = "alice",
 ) -> int:
     conn = db.connect(settings.database_path)
     try:
@@ -148,6 +149,7 @@ def add_watch(
             region=region,
             languages=languages,
             now=WATCH_CREATED,
+            owner=owner,
         )
     finally:
         conn.close()
@@ -425,6 +427,7 @@ def test_bought_title_is_reconciled_by_title_and_author_fallback(
             conn,
             info,
             watch_id=watch_id,
+            owner="alice",
             state="new",
             abs_item_id=None,
             notified_at=None,
@@ -468,6 +471,33 @@ def test_bought_title_is_reconciled_by_title_and_author_fallback(
     assert row["bought_by"] == "alice"
     assert row["reserved_by"] is None
     assert "Arrived in Audiobookshelf (1)" in mailer.sent[0][1]
+
+
+def test_second_user_following_same_author_gets_the_title_too(tmp_path, settings: Settings) -> None:
+    db.init_db(settings.database_path)
+    add_watch(settings, name="Agatha Christie", languages="german,english", owner="alice")
+    products = auth_page()
+    preorder = products[0]
+    fake = FakeAudible([[preorder]], {preorder["asin"]: preorder})
+    mailer = FakeMailer()
+    first = run_scan(settings, now=T1, audible_factory=lambda region: fake, mailer=mailer)
+    assert first.titles_new == 1
+
+    add_watch(settings, name="Agatha Christie", languages="german,english", owner="bob")
+    second = run_scan(settings, now=T2, audible_factory=lambda region: fake, mailer=mailer)
+    assert second.titles_new == 0
+    assert second.digest_sent is False
+    conn = db.connect(settings.database_path)
+    try:
+        assert db.title_members(conn, preorder["asin"]) == ["alice", "bob"]
+        assert [row["asin"] for row in db.list_titles(conn, owner="alice")] == [preorder["asin"]]
+        assert [row["asin"] for row in db.list_titles(conn, owner="bob")] == [preorder["asin"]]
+        bob_watch = db.list_watches(conn, owner="bob")[0]
+        assert db.delete_watch(conn, int(bob_watch["id"]), owner="bob") is True
+        assert db.title_members(conn, preorder["asin"]) == ["alice"]
+        assert db.get_title(conn, preorder["asin"]) is not None
+    finally:
+        conn.close()
 
 
 def test_watch_failure_alerts_only_after_threshold(tmp_path, settings: Settings) -> None:

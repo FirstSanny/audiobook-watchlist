@@ -33,7 +33,7 @@
       <span class="result-text">
         <span class="result-kind">{{ t('Audiobook') }}</span>
         <span class="result-name">{{ item.title }}</span>
-        <span class="result-meta">{% if item.in_abs %}<span class="badge badge-present">{{ t('In Audiobookshelf') }}</span> {% endif %}{% if item.is_preorder %}<span class="badge badge-preorder">{{ t('Preorder') }}</span> {% endif %}{% if item.authors_text %}{{ item.authors_text }}{% endif %}{% if item.series_text %} · {{ item.series_text }}{% endif %}{% if item.release_text %} · {{ item.release_text }}{% endif %}</span>
+        <span class="result-meta">{% if item.in_abs %}<span class="badge badge-present">{{ t('In Audiobookshelf') }}</span> {% endif %}{% if item.is_preorder %}<span class="badge badge-preorder">{{ t('Preorder') }}</span> {% endif %}{% if item.authors_text %}{{ item.authors_text }}{% endif %}{% if item.series_text %} · {{ item.series_text }}{% endif %}{% if item.release_text %} · {{ item.release_text }}{% endif %}{% if item.rating_text %} · {{ item.rating_text }}{% endif %}</span>
       </span>
     </a>
     {% else %}

@@ -312,7 +312,6 @@ def _execute_scan(
             db.meta_set(conn, "abs_library_name", str(library.get("name") or ""))
             db.replace_abs_index(conn, abs_index, now_iso)
 
-        known = db.known_asins(conn)
         watches = db.list_watches(conn)
         error_entries: list[str] = []
         for watch in watches:
@@ -320,6 +319,8 @@ def _execute_scan(
                 continue
             report.watches_scanned += 1
             watch_id = int(watch["id"])
+            owner = str(watch["owner"] or "")
+            known = db.known_asins(conn, owner=owner)
             if audible_factory is None:
                 client: Any = AudibleClient(
                     str(watch["region"]),
@@ -374,6 +375,7 @@ def _execute_scan(
                     conn,
                     info,
                     watch_id=watch_id,
+                    owner=owner,
                     state=state,
                     abs_item_id=matched_id,
                     notified_at=notified_at,
@@ -383,6 +385,10 @@ def _execute_scan(
                     known.add(info.asin)
                     if state == "new":
                         report.titles_new += 1
+                else:
+                    # The title exists for another user; add it to this watch's owner too.
+                    known.add(info.asin)
+                    db.add_title_member(conn, owner, info.asin, watch_id, now_iso)
             db.record_watch_success(conn, watch_id, now_iso)
 
         if abs_index is not None:

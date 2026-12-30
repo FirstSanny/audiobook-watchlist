@@ -12,6 +12,14 @@
   {% if catalog_unavailable %}<p class="muted">{{ t('Live catalogue results are unavailable right now.') }}</p>{% endif %}
 </div>
 
+{% if language_options|length > 1 %}
+<nav class="sort-tabs language-filter" aria-label="{{ t('Language') }}">
+  {% for option in language_options %}
+  <a class="sort-tab{% if option.active %} active{% endif %}" href="/authors/{{ author_name|urlencode }}{% if option.code %}?language={{ option.code }}{% endif %}">{{ option.label }} <span class="count">{{ option.count }}</span></a>
+  {% endfor %}
+</nav>
+{% endif %}
+
 {% if not titles %}
 <p class="empty">{{ t('No titles by this author yet.') }}</p>
 {% else %}

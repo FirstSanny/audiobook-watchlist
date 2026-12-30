@@ -131,11 +131,19 @@ def make_watch(
     asin: str | None = "B0F7587KQG",
     region: str = "de",
     languages: str = "german",
+    owner: str = "alice",
 ) -> int:
     conn = db.connect(settings.database_path)
     try:
         return db.create_watch(
-            conn, kind=kind, name=name, asin=asin, region=region, languages=languages, now=T0
+            conn,
+            kind=kind,
+            name=name,
+            asin=asin,
+            region=region,
+            languages=languages,
+            now=T0,
+            owner=owner,
         )
     finally:
         conn.close()
@@ -160,15 +168,28 @@ def make_title(
     series_name: str = "Primal Hunter",
     series_asin: str = "B0F7587KQG",
     sequence: str = "12",
+    watch_owner: str = "alice",
+    language: str = "german",
+    rating_average: float | None = None,
+    rating_count: int | None = None,
+    rating_reviews: int | None = None,
 ) -> None:
     product: dict[str, Any] = {
         "asin": asin,
         "title": title,
-        "language": "german",
+        "language": language,
         "release_date": release,
         "authors": [{"name": author} for author in authors],
         "series": [{"asin": series_asin, "title": series_name, "sequence": sequence}],
     }
+    if rating_average is not None:
+        product["rating"] = {
+            "num_reviews": rating_reviews or 0,
+            "overall_distribution": {
+                "display_average_rating": f"{rating_average:.1f}",
+                "num_ratings": rating_count or 0,
+            },
+        }
     if subtitle is not None:
         product["subtitle"] = subtitle
     if narrators:
@@ -186,6 +207,7 @@ def make_title(
             conn,
             info,
             watch_id=watch_id,
+            owner=watch_owner,
             state="present" if state == "present" else "new",
             abs_item_id=abs_item_id if state == "present" else None,
             notified_at=T0 if state == "present" else None,
@@ -1833,3 +1855,195 @@ def test_discover_unified_results_rank_best_match_first(settings: Settings) -> N
         assert "Jeff Hays" in text
         assert 'result-kind">Author' in text
         assert 'result-kind">Narrator' in text
+
+
+def test_watchlists_are_per_user(settings: Settings) -> None:
+    rated = catalog_product("B0TEST0001", "Alice Book", authors=("Zogarth",))
+    fake = FakeCatalog(details={"B0TEST0001": rated})
+    with client_for(
+        settings, user="alice", csrf="tok", audible_factory=lambda _settings: fake
+    ) as client:
+        alice_watch = make_watch(settings, kind="author", name="Zogarth", asin=None, owner="alice")
+        make_title(
+            settings,
+            "B0TEST0001",
+            watch_id=alice_watch,
+            title="Alice Book",
+            watch_owner="alice",
+        )
+        assert "Alice Book" in client.get("/").text
+
+        set_session(client, settings, user="bob", csrf="tok2")
+        watched = client.get("/watched")
+        assert "No watches yet" in watched.text
+        assert "Zogarth" not in watched.text
+        assert "Alice Book" not in client.get("/").text
+        assert "Alice Book" not in client.get("/search", params={"q": "alice"}).text
+
+        created = client.post(
+            "/watches",
+            data={
+                "csrf": "tok2",
+                "kind": "author",
+                "name": "Zogarth",
+                "asin": "",
+                "region": "de",
+                "languages": "german",
+                "next": "/watched",
+            },
+            follow_redirects=True,
+        )
+        assert "Watch added." in created.text
+        assert "Already following." not in created.text
+
+        edit = client.get(f"/watches/{alice_watch}/edit", follow_redirects=True)
+        assert "Watch not found." in edit.text
+        toggle = client.post(
+            f"/watches/{alice_watch}/toggle",
+            data={"csrf": "tok2", "next": "/watched"},
+            follow_redirects=True,
+        )
+        assert "Watch not found." in toggle.text
+        delete = client.post(
+            f"/watches/{alice_watch}/delete",
+            data={"csrf": "tok2", "next": "/watched"},
+            follow_redirects=True,
+        )
+        assert "Watch not found." in delete.text
+        conn = db.connect(settings.database_path)
+        try:
+            assert db.get_watch(conn, alice_watch)["active"] == 1
+            assert [(w["owner"], w["name"]) for w in db.list_watches(conn, owner="bob")] == [
+                ("bob", "Zogarth")
+            ]
+        finally:
+            conn.close()
+
+        detail = client.get("/titles/B0TEST0001")
+        assert "Alice Book" in detail.text
+        assert "This title is not on your watchlist yet." in detail.text
+        assert 'action="/titles/B0TEST0001/track"' in detail.text
+        tracked = client.post(
+            "/titles/B0TEST0001/track",
+            data={"csrf": "tok2", "next": "/titles/B0TEST0001"},
+            follow_redirects=True,
+        )
+        assert "Title added to your watchlist." in tracked.text
+        assert "Alice Book" in client.get("/").text
+        conn = db.connect(settings.database_path)
+        try:
+            assert db.title_members(conn, "B0TEST0001") == ["alice", "bob"]
+        finally:
+            conn.close()
+
+
+def test_manual_track_creates_one_watchlist_per_user(settings: Settings) -> None:
+    product = catalog_product("B0CAT00001", "Catalogue Only", authors=("Zogarth",))
+    fake = FakeCatalog(details={"B0CAT00001": product})
+    with client_for(
+        settings, user="alice", csrf="tok", audible_factory=lambda _settings: fake
+    ) as client:
+        added = client.post(
+            "/titles/B0CAT00001/track",
+            data={"csrf": "tok", "next": "/titles/B0CAT00001"},
+            follow_redirects=True,
+        )
+        assert "Title added to your watchlist." in added.text
+
+        set_session(client, settings, user="bob", csrf="tok2")
+        assert "Catalogue Only" not in client.get("/").text
+        assert (
+            "Title added to your watchlist."
+            in client.post(
+                "/titles/B0CAT00001/track",
+                data={"csrf": "tok2", "next": "/titles/B0CAT00001"},
+                follow_redirects=True,
+            ).text
+        )
+        conn = db.connect(settings.database_path)
+        try:
+            manuals = [
+                w for w in db.list_watches(conn, include_manual=True) if w["kind"] == "manual"
+            ]
+            assert sorted(w["owner"] for w in manuals) == ["alice", "bob"]
+            assert db.title_members(conn, "B0CAT00001") == ["alice", "bob"]
+            assert db.list_watches(conn, owner="alice") == []
+            assert db.list_titles(conn, owner="alice")[0]["asin"] == "B0CAT00001"
+            assert db.list_titles(conn, owner="bob")[0]["asin"] == "B0CAT00001"
+        finally:
+            conn.close()
+
+
+def test_audible_rating_is_shown_on_cards_and_detail(settings: Settings) -> None:
+    product = catalog_product("B0CAT00001", "Rated Book", authors=("Zogarth",))
+    product["rating"] = {
+        "num_reviews": 11,
+        "overall_distribution": {
+            "display_average_rating": "4.9",
+            "average_rating": 4.91,
+            "num_ratings": 180,
+        },
+    }
+    fake = FakeCatalog(author_results={"Zogarth": [product]}, details={"B0CAT00001": product})
+    with client_for(
+        settings, user="alice", csrf="tok", audible_factory=lambda _settings: fake
+    ) as client:
+        page = client.get("/authors/Zogarth")
+        assert "★ 4.9 (180)" in page.text
+        detail = client.get("/titles/B0CAT00001")
+        assert "Audible rating" in detail.text
+        assert "4.9 / 5 · 180 ratings · 11 reviews" in detail.text
+
+        watch_id = make_watch(settings, kind="author", name="Zogarth", asin=None)
+        make_title(
+            settings,
+            "B0TEST0001",
+            watch_id=watch_id,
+            title="Rated Local Book",
+            rating_average=4.5,
+            rating_count=666,
+            rating_reviews=141,
+        )
+        home = client.get("/")
+        assert "★ 4.5 (666)" in home.text
+        local = client.get("/titles/B0TEST0001")
+        assert "4.5 / 5 · 666 ratings · 141 reviews" in local.text
+
+
+def test_author_page_filters_titles_by_language(settings: Settings) -> None:
+    english = catalog_product(
+        "B0CAT00001", "English Book", authors=("Zogarth",), language="english"
+    )
+    german = catalog_product(
+        "B0CAT00002", "Catalogue German Book", authors=("Zogarth",), language="german"
+    )
+    fake = FakeCatalog(author_results={"Zogarth": [english, german]})
+    with client_for(
+        settings, user="alice", csrf="tok", audible_factory=lambda _settings: fake
+    ) as client:
+        watch_id = make_watch(settings, kind="author", name="Zogarth", asin=None)
+        make_title(settings, "B0LOC00001", watch_id=watch_id, title="Lokales Buch")
+        make_title(
+            settings,
+            "B0LOC00002",
+            watch_id=watch_id,
+            title="Local English Book",
+            language="english",
+        )
+        page = client.get("/authors/Zogarth")
+        assert 'class="sort-tabs language-filter"' in page.text
+        assert "Lokales Buch" in page.text
+        assert "English Book" in page.text
+        assert "Catalogue German Book" in page.text
+        assert "?language=english" in page.text
+
+        filtered = client.get("/authors/Zogarth", params={"language": "english"})
+        assert "Local English Book" in filtered.text
+        assert "English Book" in filtered.text
+        assert "Lokales Buch" not in filtered.text
+        assert "Catalogue German Book" not in filtered.text
+        assert 'class="sort-tab active"' in filtered.text
+
+        fallback = client.get("/authors/Zogarth", params={"language": "klingon"})
+        assert "Lokales Buch" in fallback.text
+        assert "English Book" in fallback.text

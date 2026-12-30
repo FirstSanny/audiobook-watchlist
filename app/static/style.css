@@ -669,6 +669,13 @@ button.danger:hover {
   font-weight: 500;
 }
 
+.card-rating {
+  margin: 0.2rem 0 0;
+  color: #f0b429;
+  font-size: 0.78rem;
+  font-weight: 500;
+}
+
 /* Badges */
 
 .badge {

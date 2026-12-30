@@ -61,6 +61,12 @@ TRANSLATIONS: dict[str, str] = {
     "Preorder": "Vorbestellung",
     "Length": "Länge",
     "Language": "Sprache",
+    "All languages": "Alle Sprachen",
+    "Audible rating": "Audible-Bewertung",
+    "1 rating": "1 Bewertung",
+    "{count} ratings": "{count} Bewertungen",
+    "1 review": "1 Rezension",
+    "{count} reviews": "{count} Rezensionen",
     "Publisher": "Verlag",
     "About this title": "Über diesen Titel",
     "View on Audible": "Bei Audible ansehen",
@@ -68,6 +74,7 @@ TRANSLATIONS: dict[str, str] = {
     "From the Audible catalogue — not tracked by a watch.": (
         "Aus dem Audible-Katalog – nicht durch eine Überwachung erfasst."
     ),
+    "This title is not on your watchlist yet.": "Dieser Titel ist noch nicht auf deiner Watchlist.",
     "Find more in Discover": "Mehr in Entdecken finden",
     "Add to watchlist": "Zur Watchlist hinzufügen",
     "Title added to your watchlist.": "Titel zur Watchlist hinzugefügt.",

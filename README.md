@@ -12,12 +12,22 @@ It does not download anything. It reports new titles and tracks the path from
 
 - Watches an author (name, optional Audible author ASIN), a narrator (name) or a
   series (name and series ASIN) in one Audible marketplace region.
+- Watchlists are per user: every watch and every manually tracked title belongs to
+  the signed-in user. `/watched`, the New page, the Lists shelves, local search
+  results and the local titles on author/narrator/series pages only include the
+  current user's watchlist, and other users cannot edit, pause or delete someone
+  else's watches. Reserved/bought/present/ignored status stays shared per title so
+  the double-buy protection keeps working across users; a title that two users
+  follow is stored once with one membership per user. Existing watches from an
+  older database are assigned to the first admin on migration.
 - Scans once a day (or from an external cron) through the unofficial Audible
   catalogue JSON API, paginates backwards in release date, and applies language,
   author ASIN and series ASIN filters on the client side.
 - Fetches product details for new ASINs: title, subtitle, authors, narrators,
-  series/sequence, language, release date, preorder flag, cover, runtime, publisher
-  and description.
+  series/sequence, language, release date, preorder flag, cover, runtime, publisher,
+  description and the Audible rating (average stars, number of ratings and reviews
+  from the `rating` response group). Cards and Discover results show `★ 4.5 (666)`;
+  the title detail page shows `4.5 / 5 · 666 ratings · 11 reviews`.
 - Matches titles against an Audiobookshelf library by `media.metadata.asin`,
   falling back to normalized title plus author.
 - Marks titles found in Audiobookshelf on cover grids and detail pages and links
@@ -102,9 +112,9 @@ The UI is a PWA and can be installed from the browser ("Add to home screen" /
   import); the next scan moves it to `present`.
 - **Ignore** moves a `new` title to `ignored`; ignored titles are never reported
   again.
-- `GET /watched` lists author, narrator and series watches as cards grouped by
-  kind with a "Following N authors, N narrators, N series" count line,
-  edit, pause/resume, delete and an **Add a watch** form. Each card has an
+- `GET /watched` lists the signed-in user's author, narrator and series watches
+  as cards grouped by kind with a "Following N authors, N narrators, N series"
+  count line, edit, pause/resume, delete and an **Add a watch** form. Each card has an
   **Edit** link to `GET /watches/{id}/edit`; saving posts to
   `POST /watches/{id}/update` with the same validation as adding a watch and
   leaves the pause state and scan history untouched. Deleting a watch also
@@ -129,6 +139,8 @@ The UI is a PWA and can be installed from the browser ("Add to home screen" /
   series ordered numerically by sequence, with the series name taken from the
   `name` query parameter, a matching watch or local titles). Each page has a
   **Follow** button or a **Following** pill with pause/resume and **Unfollow**.
+  Author pages add a language filter (`?language=english`) as chips with counts,
+  built from the languages of the merged local and catalogue titles.
 - A **Follow** creates a watch for the current user's defaults
   (`AUDIBLE_REGION`/`AUDIBLE_LANGUAGES` or the stored settings overrides); an
   identical watch (same kind, case-insensitive name and ASIN) is not created

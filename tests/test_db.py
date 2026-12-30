@@ -48,9 +48,17 @@ def seed_watch_and_title(conn, asin: str = "B0TEST0001") -> int:
         region="de",
         languages="german",
         now=T0,
+        owner="alice",
     )
     assert db.insert_title(
-        conn, info(asin), watch_id=watch_id, state="new", abs_item_id=None, notified_at=None, now=T0
+        conn,
+        info(asin),
+        watch_id=watch_id,
+        owner="alice",
+        state="new",
+        abs_item_id=None,
+        notified_at=None,
+        now=T0,
     )
     return watch_id
 
@@ -229,13 +237,21 @@ def test_release_due_preorders_marks_once_and_skips_ignored(conn) -> None:
 
     # Present or ignored titles drop the preorder flag without a new-availability alert.
     second_watch = db.create_watch(
-        conn, kind="author", name="A", asin=None, region="de", languages="german", now=T0
+        conn,
+        kind="author",
+        name="A",
+        asin=None,
+        region="de",
+        languages="german",
+        now=T0,
+        owner="alice",
     )
     ignored = info("B0TEST0002")
     db.insert_title(
         conn,
         ignored,
         watch_id=second_watch,
+        owner="alice",
         state="new",
         abs_item_id=None,
         notified_at=None,
@@ -250,7 +266,14 @@ def test_release_due_preorders_marks_once_and_skips_ignored(conn) -> None:
 
 def test_title_order_prefers_release_date_desc(conn) -> None:
     watch_id = db.create_watch(
-        conn, kind="author", name="A", asin=None, region="de", languages="german", now=T0
+        conn,
+        kind="author",
+        name="A",
+        asin=None,
+        region="de",
+        languages="german",
+        now=T0,
+        owner="alice",
     )
     early = info("B0TEST0002")
     later = info("B0TEST0003")
@@ -259,10 +282,24 @@ def test_title_order_prefers_release_date_desc(conn) -> None:
     )
     later = later.__class__(**{**later.__dict__, "release_date": "2027-01-01"})
     db.insert_title(
-        conn, early, watch_id=watch_id, state="new", abs_item_id=None, notified_at=None, now=T0
+        conn,
+        early,
+        watch_id=watch_id,
+        owner="alice",
+        state="new",
+        abs_item_id=None,
+        notified_at=None,
+        now=T0,
     )
     db.insert_title(
-        conn, later, watch_id=watch_id, state="new", abs_item_id=None, notified_at=None, now=T0
+        conn,
+        later,
+        watch_id=watch_id,
+        owner="alice",
+        state="new",
+        abs_item_id=None,
+        notified_at=None,
+        now=T0,
     )
     assert [row["asin"] for row in db.list_titles(conn)] == ["B0TEST0003", "B0TEST0002"]
     assert date.fromisoformat(db.list_titles(conn)[0]["release_date"]) > date(2026, 1, 1)
@@ -319,6 +356,7 @@ def test_init_db_migrates_old_watches_table_to_allow_narrator_and_manual(tmp_pat
             region="de",
             languages="german",
             now=T0,
+            owner="alice",
         )
         assert narrator_id != 5
         assert db.get_watch(conn, narrator_id)["kind"] == "narrator"
@@ -329,12 +367,23 @@ def test_init_db_migrates_old_watches_table_to_allow_narrator_and_manual(tmp_pat
 
 
 def test_manual_watch_is_hidden_and_protected(conn) -> None:
-    manual_id = db.get_or_create_manual_watch(conn, region="de", languages="german", now=T0)
-    second = db.get_or_create_manual_watch(conn, region="de", languages="german", now=T0)
+    manual_id = db.get_or_create_manual_watch(
+        conn, region="de", languages="german", now=T0, owner="alice"
+    )
+    second = db.get_or_create_manual_watch(
+        conn, region="de", languages="german", now=T0, owner="alice"
+    )
     assert second == manual_id
+    other_manual = db.get_or_create_manual_watch(
+        conn, region="de", languages="german", now=T0, owner="bob"
+    )
+    assert other_manual != manual_id
     assert db.list_watches(conn) == []
+    assert db.list_watches(conn, include_manual=True, owner="alice")[0]["id"] == manual_id
     all_watches = db.list_watches(conn, include_manual=True)
-    assert [(row["kind"], row["active"]) for row in all_watches] == [("manual", 0)]
+    assert [(row["kind"], row["active"]) for row in all_watches if row["owner"] == "alice"] == [
+        ("manual", 0)
+    ]
     assert db.set_watch_active(conn, manual_id, True) is False
     assert (
         db.update_watch(
@@ -353,6 +402,7 @@ def test_manual_watch_is_hidden_and_protected(conn) -> None:
             conn,
             info("B0MAN00001"),
             watch_id=manual_id,
+            owner="alice",
             state="new",
             abs_item_id=None,
             notified_at=None,
@@ -372,7 +422,14 @@ def test_find_watch_matches_kind_name_and_asin(conn) -> None:
     assert db.find_watch(conn, kind="series", name="Primal Hunter", asin="B0OTHER001") is None
     assert db.find_watch(conn, kind="author", name="Primal Hunter", asin="B0F7587KQG") is None
     author_id = db.create_watch(
-        conn, kind="author", name="Zogarth", asin=None, region="de", languages="german", now=T0
+        conn,
+        kind="author",
+        name="Zogarth",
+        asin=None,
+        region="de",
+        languages="german",
+        now=T0,
+        owner="alice",
     )
     assert db.find_watch(conn, kind="author", name="zogarth", asin=None)["id"] == author_id
     assert db.find_watch(conn, kind="author", name="Zogarth", asin="B000ASIN00") is None
@@ -393,3 +450,151 @@ def test_user_roles_and_login_upsert(conn) -> None:
     assert db.set_user_role(conn, "ghost", "admin") is False
     assert db.upsert_login(conn, "carol", T0, admin=True) == "admin"
     assert db.get_user(conn, "ghost") is None
+
+
+def test_list_titles_and_watches_are_scoped_to_owner(conn) -> None:
+    alice_watch = db.create_watch(
+        conn,
+        kind="author",
+        name="Zogarth",
+        asin=None,
+        region="de",
+        languages="german",
+        now=T0,
+        owner="alice",
+    )
+    bob_watch = db.create_watch(
+        conn,
+        kind="author",
+        name="Zogarth",
+        asin=None,
+        region="de",
+        languages="german",
+        now=T0,
+        owner="bob",
+    )
+    assert [row["owner"] for row in db.list_watches(conn)] == ["alice", "bob"]
+    assert [row["owner"] for row in db.list_watches(conn, owner="bob")] == ["bob"]
+    assert db.find_watch(conn, kind="author", name="Zogarth", owner="alice")["id"] == alice_watch
+    assert db.find_watch(conn, kind="author", name="Zogarth", owner="bob")["id"] == bob_watch
+    assert db.find_watch(conn, kind="author", name="Zogarth", owner="carol") is None
+    assert db.set_watch_active(conn, alice_watch, False, owner="bob") is False
+    assert db.get_watch(conn, alice_watch)["active"] == 1
+    assert (
+        db.update_watch(
+            conn,
+            alice_watch,
+            kind="author",
+            name="Changed",
+            asin=None,
+            region="de",
+            languages="german",
+            owner="bob",
+        )
+        is False
+    )
+    assert db.delete_watch(conn, alice_watch, owner="bob") is False
+    assert db.get_watch(conn, alice_watch) is not None
+
+    assert db.insert_title(
+        conn,
+        info("B0TEST0001"),
+        watch_id=alice_watch,
+        owner="alice",
+        state="new",
+        abs_item_id=None,
+        notified_at=None,
+        now=T0,
+    )
+    assert [row["asin"] for row in db.list_titles(conn, owner="alice")] == ["B0TEST0001"]
+    assert db.list_titles(conn, owner="bob") == []
+    assert db.list_titles(conn) != []
+    assert db.is_title_member(conn, "alice", "B0TEST0001") is True
+    assert db.is_title_member(conn, "bob", "B0TEST0001") is False
+    assert db.known_asins(conn, owner="alice") == {"B0TEST0001"}
+    assert db.known_asins(conn, owner="bob") == set()
+    assert db.add_title_member(conn, "bob", "B0TEST0001", bob_watch, T0) is True
+    assert db.add_title_member(conn, "bob", "B0TEST0001", bob_watch, T0) is False
+    assert db.title_members(conn, "B0TEST0001") == ["alice", "bob"]
+    assert [row["asin"] for row in db.list_titles(conn, owner="bob")] == ["B0TEST0001"]
+
+
+def test_delete_watch_keeps_titles_shared_with_another_user(conn) -> None:
+    alice_watch = db.create_watch(
+        conn,
+        kind="author",
+        name="Zogarth",
+        asin=None,
+        region="de",
+        languages="german",
+        now=T0,
+        owner="alice",
+    )
+    bob_watch = db.create_watch(
+        conn,
+        kind="author",
+        name="Zogarth",
+        asin=None,
+        region="de",
+        languages="german",
+        now=T0,
+        owner="bob",
+    )
+    assert db.insert_title(
+        conn,
+        info("B0TEST0001"),
+        watch_id=alice_watch,
+        owner="alice",
+        state="new",
+        abs_item_id=None,
+        notified_at=None,
+        now=T0,
+    )
+    assert db.add_title_member(conn, "bob", "B0TEST0001", bob_watch, T0) is True
+    assert db.delete_watch(conn, alice_watch, owner="alice") is True
+    assert db.get_title(conn, "B0TEST0001") is not None
+    assert db.list_titles(conn, owner="alice") == []
+    assert [row["asin"] for row in db.list_titles(conn, owner="bob")] == ["B0TEST0001"]
+    assert db.get_title(conn, "B0TEST0001")["watch_id"] == bob_watch
+    assert db.delete_watch(conn, bob_watch, owner="bob") is True
+    assert db.get_title(conn, "B0TEST0001") is None
+    assert db.title_members(conn, "B0TEST0001") == []
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_init_db_adds_watch_owner_and_backfills_memberships(tmp_path) -> None:
+    path = tmp_path / "old.db"
+    old_schema = db.SCHEMA.replace("    owner TEXT NOT NULL DEFAULT '',\n", "")
+    assert old_schema != db.SCHEMA
+    raw = sqlite3.connect(path)
+    try:
+        raw.executescript(old_schema)
+        raw.execute(
+            "INSERT INTO users (username, role, created_at) VALUES ('root', 'admin', ?)", (T0,)
+        )
+        raw.execute(
+            "INSERT INTO watches (id, kind, name, asin, region, languages, active, created_at)"
+            " VALUES (5, 'author', 'Zogarth', NULL, 'de', 'german', 1, ?)",
+            (T0,),
+        )
+        raw.execute(
+            "INSERT INTO titles (asin, watch_id, title, audible_url, first_seen_at,"
+            " updated_at) VALUES ('B0OLD00001', 5, 'Old Book',"
+            " 'https://www.audible.de/pd/B0OLD00001', ?, ?)",
+            (T0, T0),
+        )
+        raw.commit()
+    finally:
+        raw.close()
+
+    db.init_db(path)
+
+    conn = db.connect(path)
+    try:
+        assert db.get_watch(conn, 5)["owner"] == "root"
+        assert db.is_title_member(conn, "root", "B0OLD00001") is True
+        assert [row["asin"] for row in db.list_titles(conn, owner="root")] == ["B0OLD00001"]
+        assert db.get_title(conn, "B0OLD00001")["rating_average"] is None
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    finally:
+        conn.close()

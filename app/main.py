@@ -314,6 +314,26 @@ def _format_runtime(minutes: Any, lang: str = "en") -> str:
     return " ".join(parts)
 
 
+def _language_label(code: str, lang: str = "en") -> str:
+    label = dict(AUDIOBOOK_LANGUAGE_OPTIONS).get(code)
+    return translate(label, lang) if label else code
+
+
+def _rating_texts(average: Any, count: Any, reviews: Any, lang: str = "en") -> tuple[str, str]:
+    """Short card text (``★ 4.5 (666)``) and detail text for a rating."""
+    if not isinstance(average, (int, float)) or isinstance(average, bool) or average <= 0:
+        return "", ""
+    short = f"★ {average:.1f}"
+    if isinstance(count, int) and count > 0:
+        short += f" ({count})"
+    parts = [f"{average:.1f} / 5"]
+    if isinstance(count, int) and count > 0:
+        parts.append(_counted(count, "1 rating", "{count} ratings", lang))
+    if isinstance(reviews, int) and reviews > 0:
+        parts.append(_counted(reviews, "1 review", "{count} reviews", lang))
+    return short, " · ".join(parts)
+
+
 def _json_list(value: Any) -> list[str]:
     if not value:
         return []
@@ -421,6 +441,9 @@ def _catalog_title_view(
         else None
     )
     abs_url = f"{abs_link_base}/item/{item_id}" if item_id and abs_link_base else None
+    rating_text, rating_detail_text = _rating_texts(
+        info.rating_average, info.rating_count, info.rating_reviews, lang
+    )
     return {
         "asin": info.asin,
         "title": info.title,
@@ -441,6 +464,11 @@ def _catalog_title_view(
         "runtime_text": _format_runtime(info.runtime_length_min, lang),
         "publisher": info.publisher,
         "description": info.description,
+        "rating_average": info.rating_average,
+        "rating_count": info.rating_count,
+        "rating_reviews": info.rating_reviews,
+        "rating_text": rating_text,
+        "rating_detail_text": rating_detail_text,
         "audible_url": info.audible_url,
         "audible_app_url": _audible_app_url(info.audible_url),
         "state": "",
@@ -455,6 +483,7 @@ def _catalog_title_view(
         "can_release": False,
         "can_buy": False,
         "can_ignore": False,
+        "in_watchlist": False,
         "catalog": True,
     }
 
@@ -1083,6 +1112,7 @@ def _discover_results(
                 "series_text": (info.series_name or "")
                 + (f" #{info.sequence}" if info.series_name and info.sequence else ""),
                 "release_text": view["release_text"],
+                "rating_text": view["rating_text"],
                 "cover_url": view["cover_url"],
                 "cover_letter": view["cover_letter"],
                 "in_abs": view["in_abs"],
@@ -1305,7 +1335,7 @@ def create_app(
         conn = db.connect(settings.database_path)
         try:
             active = db.effective_settings(conn, settings)
-            rows = db.list_titles(conn, "new")
+            rows = db.list_titles(conn, "new", owner=current_user)
             context = _base_context(request, conn, current_user)
             lang = str(context["lang"])
             abs_index = db.load_abs_index(conn)
@@ -1346,6 +1376,7 @@ def create_app(
                             abs_link_base,
                             lang,
                             abs_index=abs_index,
+                            in_watchlist=db.is_title_member(conn, current_user, asin_key),
                         ),
                         "next_path": request.url.path,
                     }
@@ -1377,7 +1408,9 @@ def create_app(
             active = db.effective_settings(conn, settings)
             context = _base_context(request, conn, current_user)
             lang = str(context["lang"])
-            watches = [_watch_view(watch, lang) for watch in db.list_watches(conn)]
+            watches = [
+                _watch_view(watch, lang) for watch in db.list_watches(conn, owner=current_user)
+            ]
             groups = []
             for kind, label in (
                 ("author", "Authors"),
@@ -1419,13 +1452,13 @@ def create_app(
         return templates.TemplateResponse(request=request, name="watched.html", context=context)
 
     @app.get("/authors/{name}", response_class=HTMLResponse)
-    def author_page(request: Request, name: str) -> HTMLResponse:
+    def author_page(request: Request, name: str, language: str | None = None) -> HTMLResponse:
         current_user = str(request.session.get("user") or "")
         wanted = " ".join(name.split()).casefold()
         conn = db.connect(settings.database_path)
         try:
             active = db.effective_settings(conn, settings)
-            rows = db.list_titles(conn)
+            rows = db.list_titles(conn, owner=current_user)
             matches = [
                 row
                 for row in rows
@@ -1434,7 +1467,7 @@ def create_app(
                     for author in _json_list(row["authors"])
                 )
             ]
-            watches = db.list_watches(conn)
+            watches = db.list_watches(conn, owner=current_user)
             watch = _find_follow_watch(watches, kind="author", name=name)
             context = _base_context(request, conn, current_user)
             lang = str(context["lang"])
@@ -1465,14 +1498,49 @@ def create_app(
             conn.close()
         live = catalog.author_titles(active, name, **_catalog_params(request))
         context["catalog_unavailable"] = live is None
-        context["titles"] = _merge_title_views(
+        merged = _merge_title_views(
             local_views,
             [
                 _catalog_title_view(info, lang, abs_index=abs_index, abs_link_base=abs_link_base)
                 for info in (live or [])
             ],
         )
-        _sort_views_by_release(context["titles"])
+        _sort_views_by_release(merged)
+        language_counts: dict[str, int] = {}
+        for view in merged:
+            code = str(view.get("language") or "").strip().lower()
+            if code:
+                language_counts[code] = language_counts.get(code, 0) + 1
+        selected_language = (language or "").strip().lower()
+        if selected_language not in language_counts:
+            selected_language = ""
+        context["language_options"] = [
+            {
+                "code": "",
+                "label": translate("All languages", lang),
+                "count": len(merged),
+                "active": not selected_language,
+            },
+            *[
+                {
+                    "code": code,
+                    "label": _language_label(code, lang),
+                    "count": language_counts[code],
+                    "active": code == selected_language,
+                }
+                for code in sorted(language_counts)
+            ],
+        ]
+        context["selected_language"] = selected_language
+        context["titles"] = (
+            [
+                view
+                for view in merged
+                if str(view.get("language") or "").strip().lower() == selected_language
+            ]
+            if selected_language
+            else merged
+        )
         return templates.TemplateResponse(request=request, name="author.html", context=context)
 
     @app.get("/narrators/{name}", response_class=HTMLResponse)
@@ -1482,7 +1550,7 @@ def create_app(
         conn = db.connect(settings.database_path)
         try:
             active = db.effective_settings(conn, settings)
-            rows = db.list_titles(conn)
+            rows = db.list_titles(conn, owner=current_user)
             matches = [
                 row
                 for row in rows
@@ -1491,7 +1559,7 @@ def create_app(
                     for narrator in _json_list(row["narrators"])
                 )
             ]
-            watches = db.list_watches(conn)
+            watches = db.list_watches(conn, owner=current_user)
             watch = _find_follow_watch(watches, kind="narrator", name=name)
             context = _base_context(request, conn, current_user)
             lang = str(context["lang"])
@@ -1542,10 +1610,10 @@ def create_app(
             active = db.effective_settings(conn, settings)
             rows = [
                 row
-                for row in db.list_titles(conn)
+                for row in db.list_titles(conn, owner=current_user)
                 if str(row["series_asin"] or "").strip().upper() == series_key
             ]
-            watches = db.list_watches(conn)
+            watches = db.list_watches(conn, owner=current_user)
             watch = _find_follow_watch(watches, kind="series", asin=series_key)
             local_name = next((str(row["series_name"]) for row in rows if row["series_name"]), "")
             watch_name = str(watch["name"]) if watch is not None else ""
@@ -1623,7 +1691,9 @@ def create_app(
             active = db.effective_settings(conn, settings)
             context = _base_context(request, conn, current_user)
             lang = str(context["lang"])
-            watch_views = [_watch_view(watch, lang) for watch in db.list_watches(conn)]
+            watch_views = [
+                _watch_view(watch, lang) for watch in db.list_watches(conn, owner=current_user)
+            ]
             default_languages = _preferred_language_text(conn, current_user, active)
             abs_index = db.load_abs_index(conn)
             abs_link_base = active.abs_link_base_url
@@ -1778,7 +1848,7 @@ def create_app(
             abs_link_base = active.abs_link_base_url
             shelves: list[dict[str, Any]] = []
             for key, label in LIST_SHELVES:
-                rows = db.list_titles(conn, key)
+                rows = db.list_titles(conn, key, owner=current_user)
                 shelves.append(
                     {
                         "key": key,
@@ -1818,7 +1888,7 @@ def create_app(
             abs_link_base = active.abs_link_base_url
             views = [
                 _title_view(row, current_user, abs_link_base, lang, abs_index=abs_index)
-                for row in db.list_titles(conn)
+                for row in db.list_titles(conn, owner=current_user)
             ]
             if query:
                 needle = query.casefold()
@@ -1889,7 +1959,7 @@ def create_app(
                     active.abs_link_base_url,
                     abs_index=abs_index,
                 )
-                for row in db.list_titles(conn)
+                for row in db.list_titles(conn, owner=current_user)
             ]
         finally:
             conn.close()
@@ -2296,12 +2366,13 @@ def create_app(
     @app.post("/titles/{asin}/track")
     async def track_title(request: Request, asin: str) -> RedirectResponse:
         form = await _read_form_and_csrf(request)
+        username = str(request.session.get("user") or "")
         asin_key = asin.strip().upper()
         if not _ASIN_RE.fullmatch(asin_key):
             raise HTTPException(status_code=404, detail="Title not found")
         conn = db.connect(settings.database_path)
         try:
-            if db.get_title(conn, asin_key) is not None:
+            if db.is_title_member(conn, username, asin_key):
                 _flash(request, "Title is already on your watchlist.", "warning")
                 return _redirect_back(form, f"/titles/{asin_key}")
             active = db.effective_settings(conn, settings)
@@ -2330,19 +2401,22 @@ def create_app(
                 region=active.audible_region,
                 languages=active.audible_languages,
                 now=now,
+                owner=username,
             )
             inserted = db.insert_title(
                 conn,
                 info,
                 watch_id=watch_id,
+                owner=username,
                 state="present" if abs_item_id else "new",
                 abs_item_id=abs_item_id,
                 notified_at=now if abs_item_id else None,
                 now=now,
             )
+            added = inserted or db.add_title_member(conn, username, asin_key, watch_id, now)
         finally:
             conn.close()
-        if inserted:
+        if added:
             _flash(request, "Title added to your watchlist.")
         else:
             _flash(request, "Title is already on your watchlist.", "warning")
@@ -2451,6 +2525,7 @@ def create_app(
                 kind=fields["kind"],
                 name=fields["name"],
                 asin=fields["asin"] or None,
+                owner=username,
             )
             if existing is not None:
                 _flash(request, "Already following.", "warning")
@@ -2463,6 +2538,7 @@ def create_app(
                 region=fields["region"],
                 languages=fields["languages"],
                 now=db.utc_now_iso(),
+                owner=username,
             )
         finally:
             conn.close()
@@ -2475,7 +2551,11 @@ def create_app(
         conn = db.connect(settings.database_path)
         try:
             watch = db.get_watch(conn, watch_id)
-            if watch is None:
+            if (
+                watch is None
+                or str(watch["owner"]) != current_user
+                or str(watch["kind"]) == "manual"
+            ):
                 _flash(request, "Watch not found.", "warning")
                 return RedirectResponse("/watched", status_code=303)
             context = _base_context(request, conn, current_user)
@@ -2504,12 +2584,12 @@ def create_app(
         target = _next_target(form, "/watched")
         conn = db.connect(settings.database_path)
         try:
+            username = str(request.session.get("user") or "")
             watch = db.get_watch(conn, watch_id)
-            if watch is None:
+            if watch is None or str(watch["owner"]) != username or str(watch["kind"]) == "manual":
                 _flash(request, "Watch not found.", "warning")
                 return RedirectResponse("/watched", status_code=303)
             active = db.effective_settings(conn, settings)
-            username = str(request.session.get("user") or "")
             fields, error = _watch_fields(
                 form,
                 active,
@@ -2523,6 +2603,7 @@ def create_app(
                 kind=fields["kind"],
                 name=fields["name"],
                 asin=fields["asin"] or None,
+                owner=username,
             )
             if duplicate is not None and int(duplicate["id"]) != watch_id:
                 _flash(request, "Already following.", "warning")
@@ -2535,6 +2616,7 @@ def create_app(
                 asin=fields["asin"] or None,
                 region=fields["region"],
                 languages=fields["languages"],
+                owner=username,
             )
         finally:
             conn.close()
@@ -2544,14 +2626,15 @@ def create_app(
     @app.post("/watches/{watch_id}/toggle")
     async def toggle_watch(request: Request, watch_id: int) -> RedirectResponse:
         form = await _read_form_and_csrf(request)
+        username = str(request.session.get("user") or "")
         conn = db.connect(settings.database_path)
         try:
             watch = db.get_watch(conn, watch_id)
-            if watch is None:
+            if watch is None or str(watch["owner"]) != username or str(watch["kind"]) == "manual":
                 _flash(request, "Watch not found.", "warning")
             else:
                 new_active = not bool(watch["active"])
-                db.set_watch_active(conn, watch_id, new_active)
+                db.set_watch_active(conn, watch_id, new_active, owner=username)
                 _flash(request, "Watch resumed." if new_active else "Watch paused.")
         finally:
             conn.close()
@@ -2560,9 +2643,10 @@ def create_app(
     @app.post("/watches/{watch_id}/delete")
     async def delete_watch(request: Request, watch_id: int) -> RedirectResponse:
         form = await _read_form_and_csrf(request)
+        username = str(request.session.get("user") or "")
         conn = db.connect(settings.database_path)
         try:
-            deleted = db.delete_watch(conn, watch_id)
+            deleted = db.delete_watch(conn, watch_id, owner=username)
         finally:
             conn.close()
         if deleted:
@@ -2869,6 +2953,7 @@ def _title_view(
     lang: str = "en",
     *,
     abs_index: AbsIndex | None = None,
+    in_watchlist: bool = True,
 ) -> dict[str, Any]:
     authors = _json_list(row["authors"])
     narrators = _json_list(row["narrators"])
@@ -2890,6 +2975,9 @@ def _title_view(
         prefix = translate("Preorder · " if is_preorder else "Released ", lang)
         release_text = prefix + _format_date(str(release_date), lang)
     title_text = str(row["title"] or "")
+    rating_text, rating_detail_text = _rating_texts(
+        row["rating_average"], row["rating_count"], row["rating_reviews"], lang
+    )
     return {
         "asin": row["asin"],
         "title": row["title"],
@@ -2910,6 +2998,11 @@ def _title_view(
         "runtime_text": _format_runtime(row["runtime_length_min"], lang),
         "publisher": row["publisher"],
         "description": row["description"],
+        "rating_average": row["rating_average"],
+        "rating_count": row["rating_count"],
+        "rating_reviews": row["rating_reviews"],
+        "rating_text": rating_text,
+        "rating_detail_text": rating_detail_text,
         "audible_url": row["audible_url"],
         "audible_app_url": _audible_app_url(row["audible_url"]),
         "state": state,
@@ -2924,6 +3017,7 @@ def _title_view(
         "can_release": state == "reserved" and row["reserved_by"] == current_user,
         "can_buy": state == "reserved" and row["reserved_by"] == current_user,
         "can_ignore": state == "new",
+        "in_watchlist": in_watchlist,
         "catalog": False,
     }
 

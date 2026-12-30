@@ -51,6 +51,9 @@
       {% if title.language %}
       <div><dt>{{ t('Language') }}</dt><dd>{{ title.language }}</dd></div>
       {% endif %}
+      {% if title.rating_detail_text %}
+      <div><dt>{{ t('Audible rating') }}</dt><dd>{{ title.rating_detail_text }}</dd></div>
+      {% endif %}
       {% if title.publisher %}
       <div><dt>{{ t('Publisher') }}</dt><dd>{{ title.publisher }}</dd></div>
       {% endif %}
@@ -80,6 +83,16 @@
       </form>
     </section>
     {% else %}
+    {% if not title.in_watchlist %}
+    <section class="catalog-track">
+      <p class="catalog-note">{{ t('This title is not on your watchlist yet.') }}</p>
+      <form method="post" action="/titles/{{ title.asin }}/track" class="inline-form">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="next" value="{{ next_path }}">
+        <button type="submit" class="button">{{ t('Add to watchlist') }}</button>
+      </form>
+    </section>
+    {% endif %}
     <section class="status-panel">
       <h2>{{ t('Status') }}</h2>
       <p class="status-line">

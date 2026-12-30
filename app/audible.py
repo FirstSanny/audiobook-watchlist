@@ -16,7 +16,7 @@ from .textnorm import normalize_text
 PAGE_SIZE = 50
 RESPONSE_GROUPS = (
     "contributors,product_desc,product_attrs,product_extended_attrs,"
-    "media,series,product_details,category_ladders"
+    "media,series,product_details,category_ladders,rating"
 )
 _ASIN_RE = re.compile(r"^[A-Z0-9]{10}$")
 _DATE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})")
@@ -53,6 +53,9 @@ class ProductInfo:
     runtime_length_min: int | None = None
     publisher: str | None = None
     description: str | None = None
+    rating_average: float | None = None
+    rating_count: int | None = None
+    rating_reviews: int | None = None
 
 
 def parse_date(value: Any) -> str | None:
@@ -210,6 +213,37 @@ def _description(product: dict[str, Any]) -> str | None:
     return None
 
 
+def _rating_average(overall: dict[str, Any]) -> float | None:
+    for key in ("display_average_rating", "average_rating"):
+        raw = overall.get(key)
+        if isinstance(raw, bool):
+            continue
+        value: float | None = None
+        if isinstance(raw, (int, float)):
+            value = float(raw)
+        elif isinstance(raw, str):
+            try:
+                value = float(raw.strip())
+            except ValueError:
+                continue
+        if value is not None and 0 < value <= 5:
+            return round(value, 2)
+    return None
+
+
+def _rating(product: dict[str, Any]) -> tuple[float | None, int | None, int | None]:
+    rating = product.get("rating")
+    if not isinstance(rating, dict):
+        return None, None, None
+    overall = rating.get("overall_distribution")
+    if not isinstance(overall, dict):
+        overall = {}
+    average = _rating_average(overall)
+    count = _positive_int(overall.get("num_ratings"))
+    reviews = _positive_int(rating.get("num_reviews"))
+    return average, count, reviews
+
+
 def _cover_url(product: dict[str, Any]) -> str | None:
     images = product.get("product_images")
     if not isinstance(images, dict):
@@ -274,6 +308,7 @@ def parse_product(
     if today is None:
         today = datetime.now(UTC).date()
     is_preorder = bool(release_date and date.fromisoformat(release_date) > today)
+    rating_average, rating_count, rating_reviews = _rating(product)
     return ProductInfo(
         asin=asin,
         title=title,
@@ -291,6 +326,9 @@ def parse_product(
         runtime_length_min=_positive_int(product.get("runtime_length_min")),
         publisher=_publisher_name(product),
         description=_description(product),
+        rating_average=rating_average,
+        rating_count=rating_count,
+        rating_reviews=rating_reviews,
     )
 
 

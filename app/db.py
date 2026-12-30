@@ -18,6 +18,7 @@ VALID_STATES = ("new", "reserved", "bought", "present", "ignored")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS watches (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner TEXT NOT NULL DEFAULT '',
     kind TEXT NOT NULL CHECK (kind IN ('author', 'series', 'narrator', 'manual')),
     name TEXT NOT NULL,
     asin TEXT,
@@ -90,6 +91,17 @@ CREATE TABLE IF NOT EXISTS users (
     language TEXT,
     audiobook_languages TEXT
 );
+
+CREATE TABLE IF NOT EXISTS user_titles (
+    username TEXT NOT NULL,
+    asin TEXT NOT NULL REFERENCES titles(asin) ON DELETE CASCADE,
+    watch_id INTEGER NOT NULL REFERENCES watches(id) ON DELETE CASCADE,
+    added_at TEXT NOT NULL,
+    PRIMARY KEY (username, asin)
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_titles_username ON user_titles(username);
+CREATE INDEX IF NOT EXISTS idx_user_titles_watch ON user_titles(watch_id);
 """
 
 META_DEFAULTS: dict[str, str] = {
@@ -124,6 +136,9 @@ _TITLE_ADDITIONS: dict[str, str] = {
     "description": "TEXT",
     "released_at": "TEXT",
     "released_notified_at": "TEXT",
+    "rating_average": "REAL",
+    "rating_count": "INTEGER",
+    "rating_reviews": "INTEGER",
 }
 
 
@@ -150,6 +165,7 @@ def _ensure_user_columns(conn: sqlite3.Connection) -> None:
 _WATCH_TABLE_REBUILD = """
 CREATE TABLE watches_new (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner TEXT NOT NULL DEFAULT '',
     kind TEXT NOT NULL CHECK (kind IN ('author', 'series', 'narrator', 'manual')),
     name TEXT NOT NULL,
     asin TEXT,
@@ -174,6 +190,8 @@ def _ensure_watch_kinds(conn: sqlite3.Connection) -> None:
     table_sql = str(row["sql"] or "").lower()
     if "narrator" in table_sql and "manual" in table_sql:
         return
+    existing_columns = {str(info["name"]) for info in conn.execute("PRAGMA table_info(watches)")}
+    owner_select = "owner" if "owner" in existing_columns else "''"
     # DROP TABLE would cascade into titles while foreign keys are enabled.
     conn.execute("PRAGMA foreign_keys = OFF")
     try:
@@ -181,10 +199,10 @@ def _ensure_watch_kinds(conn: sqlite3.Connection) -> None:
         conn.execute("DROP TABLE IF EXISTS watches_new")
         conn.execute(_WATCH_TABLE_REBUILD)
         conn.execute(
-            "INSERT INTO watches_new (id, kind, name, asin, region, languages, active,"
+            "INSERT INTO watches_new (id, owner, kind, name, asin, region, languages, active,"
             " created_at, last_scan_at, last_error, consecutive_failures)"
-            " SELECT id, kind, name, asin, region, languages, active, created_at,"
-            " last_scan_at, last_error, consecutive_failures FROM watches"
+            f" SELECT id, {owner_select}, kind, name, asin, region, languages, active,"
+            " created_at, last_scan_at, last_error, consecutive_failures FROM watches"
         )
         conn.execute("DROP TABLE watches")
         conn.execute("ALTER TABLE watches_new RENAME TO watches")
@@ -198,6 +216,28 @@ def _ensure_watch_kinds(conn: sqlite3.Connection) -> None:
         conn.execute("PRAGMA foreign_keys = ON")
 
 
+def _ensure_watch_columns(conn: sqlite3.Connection) -> None:
+    """Add ``owner`` to old watch tables and hand ownerless watches to the first admin."""
+    existing = {str(row["name"]) for row in conn.execute("PRAGMA table_info(watches)")}
+    if "owner" not in existing:
+        conn.execute("ALTER TABLE watches ADD COLUMN owner TEXT NOT NULL DEFAULT ''")
+    admin = conn.execute(
+        "SELECT username FROM users WHERE role = 'admin' ORDER BY created_at, username LIMIT 1"
+    ).fetchone()
+    if admin is not None:
+        conn.execute("UPDATE watches SET owner = ? WHERE owner = ''", (str(admin["username"]),))
+
+
+def _backfill_title_members(conn: sqlite3.Connection) -> None:
+    """Give existing titles a per-user membership for the owner of their watch."""
+    conn.execute(
+        "INSERT OR IGNORE INTO user_titles (username, asin, watch_id, added_at)"
+        " SELECT w.owner, t.asin, t.watch_id, t.first_seen_at"
+        " FROM titles t JOIN watches w ON w.id = t.watch_id"
+        " WHERE w.owner != ''"
+    )
+
+
 def init_db(path: str | Path) -> None:
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     conn = connect(path)
@@ -205,8 +245,10 @@ def init_db(path: str | Path) -> None:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA)
         _ensure_watch_kinds(conn)
+        _ensure_watch_columns(conn)
         _ensure_title_columns(conn)
         _ensure_user_columns(conn)
+        _backfill_title_members(conn)
     finally:
         conn.close()
 
@@ -226,11 +268,12 @@ def create_watch(
     region: str,
     languages: str,
     now: str,
+    owner: str,
 ) -> int:
     cur = conn.execute(
-        "INSERT INTO watches (kind, name, asin, region, languages, active, created_at)"
-        " VALUES (?, ?, ?, ?, ?, 1, ?)",
-        (kind, name, asin, region, languages, now),
+        "INSERT INTO watches (owner, kind, name, asin, region, languages, active, created_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
+        (owner, kind, name, asin, region, languages, now),
     )
     if cur.lastrowid is None:
         raise RuntimeError("watch insert returned no row id")
@@ -241,24 +284,36 @@ def get_watch(conn: sqlite3.Connection, watch_id: int) -> sqlite3.Row | None:
     return conn.execute("SELECT * FROM watches WHERE id = ?", (watch_id,)).fetchone()
 
 
-def list_watches(conn: sqlite3.Connection, *, include_manual: bool = False) -> list[sqlite3.Row]:
-    if include_manual:
-        return list(conn.execute("SELECT * FROM watches ORDER BY id").fetchall())
-    return list(conn.execute("SELECT * FROM watches WHERE kind != 'manual' ORDER BY id").fetchall())
+def list_watches(
+    conn: sqlite3.Connection, *, include_manual: bool = False, owner: str | None = None
+) -> list[sqlite3.Row]:
+    conditions: list[str] = []
+    params: list[Any] = []
+    if not include_manual:
+        conditions.append("kind != 'manual'")
+    if owner is not None:
+        conditions.append("owner = ?")
+        params.append(owner)
+    sql = "SELECT * FROM watches"
+    if conditions:
+        sql += " WHERE " + " AND ".join(conditions)
+    sql += " ORDER BY id"
+    return list(conn.execute(sql, params).fetchall())
 
 
 def get_or_create_manual_watch(
-    conn: sqlite3.Connection, *, region: str, languages: str, now: str
+    conn: sqlite3.Connection, *, region: str, languages: str, now: str, owner: str
 ) -> int:
     row = conn.execute(
-        "SELECT id FROM watches WHERE kind = 'manual' ORDER BY id LIMIT 1"
+        "SELECT id FROM watches WHERE kind = 'manual' AND owner = ? ORDER BY id LIMIT 1",
+        (owner,),
     ).fetchone()
     if row is not None:
         return int(row["id"])
     cur = conn.execute(
-        "INSERT INTO watches (kind, name, asin, region, languages, active, created_at)"
-        " VALUES ('manual', 'Manual', NULL, ?, ?, 0, ?)",
-        (region, languages, now),
+        "INSERT INTO watches (owner, kind, name, asin, region, languages, active, created_at)"
+        " VALUES (?, 'manual', 'Manual', NULL, ?, ?, 0, ?)",
+        (owner, region, languages, now),
     )
     if cur.lastrowid is None:
         raise RuntimeError("manual watch insert returned no row id")
@@ -266,11 +321,22 @@ def get_or_create_manual_watch(
 
 
 def find_watch(
-    conn: sqlite3.Connection, *, kind: str, name: str, asin: str | None = None
+    conn: sqlite3.Connection,
+    *,
+    kind: str,
+    name: str,
+    asin: str | None = None,
+    owner: str | None = None,
 ) -> sqlite3.Row | None:
     wanted_name = " ".join(name.split()).casefold()
     wanted_asin = (asin or "").strip().upper() or None
-    rows = conn.execute("SELECT * FROM watches WHERE kind = ? ORDER BY id", (kind,)).fetchall()
+    sql = "SELECT * FROM watches WHERE kind = ?"
+    params: list[Any] = [kind]
+    if owner is not None:
+        sql += " AND owner = ?"
+        params.append(owner)
+    sql += " ORDER BY id"
+    rows = conn.execute(sql, params).fetchall()
     for row in rows:
         if " ".join(str(row["name"]).split()).casefold() != wanted_name:
             continue
@@ -280,11 +346,15 @@ def find_watch(
     return None
 
 
-def set_watch_active(conn: sqlite3.Connection, watch_id: int, active: bool) -> bool:
-    cur = conn.execute(
-        "UPDATE watches SET active = ? WHERE id = ? AND kind != 'manual'",
-        (int(active), watch_id),
-    )
+def set_watch_active(
+    conn: sqlite3.Connection, watch_id: int, active: bool, *, owner: str | None = None
+) -> bool:
+    sql = "UPDATE watches SET active = ? WHERE id = ? AND kind != 'manual'"
+    params: list[Any] = [int(active), watch_id]
+    if owner is not None:
+        sql += " AND owner = ?"
+        params.append(owner)
+    cur = conn.execute(sql, params)
     return cur.rowcount == 1
 
 
@@ -297,18 +367,54 @@ def update_watch(
     asin: str | None,
     region: str,
     languages: str,
+    owner: str | None = None,
 ) -> bool:
-    cur = conn.execute(
+    sql = (
         "UPDATE watches SET kind = ?, name = ?, asin = ?, region = ?, languages = ?"
-        " WHERE id = ? AND kind != 'manual'",
-        (kind, name, asin, region, languages, watch_id),
+        " WHERE id = ? AND kind != 'manual'"
     )
+    params: list[Any] = [kind, name, asin, region, languages, watch_id]
+    if owner is not None:
+        sql += " AND owner = ?"
+        params.append(owner)
+    cur = conn.execute(sql, params)
     return cur.rowcount == 1
 
 
-def delete_watch(conn: sqlite3.Connection, watch_id: int) -> bool:
-    cur = conn.execute("DELETE FROM watches WHERE id = ? AND kind != 'manual'", (watch_id,))
-    return cur.rowcount == 1
+def delete_watch(conn: sqlite3.Connection, watch_id: int, *, owner: str | None = None) -> bool:
+    row = conn.execute("SELECT * FROM watches WHERE id = ?", (watch_id,)).fetchone()
+    if row is None or str(row["kind"]) == "manual":
+        return False
+    if owner is not None and str(row["owner"]) != owner:
+        return False
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        # Memberships added by this watch go away with it; titles that other users
+        # still follow stay and are attached to one of the remaining watches so the
+        # cascade on ``titles.watch_id`` only removes titles nobody watches anymore.
+        conn.execute("DELETE FROM user_titles WHERE watch_id = ?", (watch_id,))
+        survivors = conn.execute(
+            "SELECT t.asin, ("
+            "  SELECT ut.watch_id FROM user_titles ut WHERE ut.asin = t.asin"
+            "  ORDER BY ut.added_at, ut.username LIMIT 1"
+            ") AS next_watch FROM titles t WHERE t.watch_id = ?",
+            (watch_id,),
+        ).fetchall()
+        for entry in survivors:
+            next_watch = entry["next_watch"]
+            if next_watch is not None:
+                conn.execute(
+                    "UPDATE titles SET watch_id = ? WHERE asin = ?",
+                    (int(next_watch), str(entry["asin"])),
+                )
+        cur = conn.execute("DELETE FROM watches WHERE id = ? AND kind != 'manual'", (watch_id,))
+        deleted = cur.rowcount == 1
+        conn.execute("COMMIT")
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    return deleted
 
 
 def record_watch_success(conn: sqlite3.Connection, watch_id: int, now: str) -> None:
@@ -331,8 +437,37 @@ def record_watch_failure(conn: sqlite3.Connection, watch_id: int, error: str) ->
     return int(row["consecutive_failures"]) if row is not None else 0
 
 
-def known_asins(conn: sqlite3.Connection) -> set[str]:
-    return {str(row["asin"]) for row in conn.execute("SELECT asin FROM titles").fetchall()}
+def known_asins(conn: sqlite3.Connection, *, owner: str | None = None) -> set[str]:
+    if owner is None:
+        rows = conn.execute("SELECT asin FROM titles").fetchall()
+    else:
+        rows = conn.execute("SELECT asin FROM user_titles WHERE username = ?", (owner,)).fetchall()
+    return {str(row["asin"]) for row in rows}
+
+
+def add_title_member(
+    conn: sqlite3.Connection, username: str, asin: str, watch_id: int, now: str
+) -> bool:
+    cur = conn.execute(
+        "INSERT OR IGNORE INTO user_titles (username, asin, watch_id, added_at)"
+        " VALUES (?, ?, ?, ?)",
+        (username, asin, watch_id, now),
+    )
+    return cur.rowcount == 1
+
+
+def is_title_member(conn: sqlite3.Connection, username: str, asin: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM user_titles WHERE username = ? AND asin = ?", (username, asin)
+    ).fetchone()
+    return row is not None
+
+
+def title_members(conn: sqlite3.Connection, asin: str) -> list[str]:
+    rows = conn.execute(
+        "SELECT username FROM user_titles WHERE asin = ? ORDER BY username", (asin,)
+    ).fetchall()
+    return [str(row["username"]) for row in rows]
 
 
 def insert_title(
@@ -340,6 +475,7 @@ def insert_title(
     info: ProductInfo,
     *,
     watch_id: int,
+    owner: str,
     state: str,
     abs_item_id: str | None,
     notified_at: str | None,
@@ -348,9 +484,10 @@ def insert_title(
     cur = conn.execute(
         "INSERT OR IGNORE INTO titles (asin, watch_id, title, subtitle, authors, series_name,"
         " series_asin, sequence, language, release_date, is_preorder, cover_url, narrators,"
-        " runtime_length_min, publisher, description, audible_url, state, abs_item_id,"
-        " first_seen_at, updated_at, notified_at)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " runtime_length_min, publisher, description, rating_average, rating_count,"
+        " rating_reviews, audible_url, state, abs_item_id, first_seen_at, updated_at,"
+        " notified_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             info.asin,
             watch_id,
@@ -368,6 +505,9 @@ def insert_title(
             info.runtime_length_min,
             info.publisher,
             info.description,
+            info.rating_average,
+            info.rating_count,
+            info.rating_reviews,
             info.audible_url,
             state,
             abs_item_id,
@@ -376,28 +516,34 @@ def insert_title(
             notified_at,
         ),
     )
-    return cur.rowcount == 1
+    inserted = cur.rowcount == 1
+    if inserted:
+        add_title_member(conn, owner, info.asin, watch_id, now)
+    return inserted
 
 
 def get_title(conn: sqlite3.Connection, asin: str) -> sqlite3.Row | None:
     return conn.execute("SELECT * FROM titles WHERE asin = ?", (asin,)).fetchone()
 
 
-def list_titles(conn: sqlite3.Connection, state: str | None = None) -> list[sqlite3.Row]:
-    if state is None:
-        return list(
-            conn.execute(
-                "SELECT * FROM titles"
-                " ORDER BY COALESCE(release_date, '') DESC, first_seen_at DESC, title"
-            ).fetchall()
-        )
-    return list(
-        conn.execute(
-            "SELECT * FROM titles WHERE state = ?"
-            " ORDER BY COALESCE(release_date, '') DESC, first_seen_at DESC, title",
-            (state,),
-        ).fetchall()
+def list_titles(
+    conn: sqlite3.Connection, state: str | None = None, *, owner: str | None = None
+) -> list[sqlite3.Row]:
+    select = (
+        "SELECT t.* FROM titles t JOIN user_titles ut ON ut.asin = t.asin AND ut.username = ?"
+        if owner is not None
+        else "SELECT t.* FROM titles t"
     )
+    conditions: list[str] = []
+    params: list[Any] = [owner] if owner is not None else []
+    if state is not None:
+        conditions.append("t.state = ?")
+        params.append(state)
+    sql = select
+    if conditions:
+        sql += " WHERE " + " AND ".join(conditions)
+    sql += " ORDER BY COALESCE(t.release_date, '') DESC, t.first_seen_at DESC, t.title"
+    return list(conn.execute(sql, params).fetchall())
 
 
 def title_counts(conn: sqlite3.Connection) -> dict[str, int]:

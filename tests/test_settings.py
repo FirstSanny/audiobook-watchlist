@@ -424,6 +424,7 @@ def test_mail_test_route_reports_success_and_failure(settings: Settings, monkeyp
             region="de",
             languages="german",
             now=T0,
+            owner="root",
         )
         info = ProductInfo(
             asin="B0TEST0001",
@@ -444,6 +445,7 @@ def test_mail_test_route_reports_success_and_failure(settings: Settings, monkeyp
             conn,
             info,
             watch_id=watch_id,
+            owner="root",
             state="new",
             abs_item_id=None,
             notified_at=None,

@@ -286,3 +286,39 @@ def test_client_exhausts_retries_and_validates_asin() -> None:
         client.close()
     assert len(calls) == 3
     assert sleeps == [0.5, 1.0]
+
+
+def test_parse_product_reads_rating_summary() -> None:
+    product = {
+        "asin": "B0TEST0001",
+        "title": "Rated Book",
+        "language": "german",
+        "release_date": "2026-05-01",
+        "authors": [{"name": "Zogarth"}],
+        "rating": {
+            "num_reviews": 11,
+            "overall_distribution": {
+                "average_rating": 4.911111111111111,
+                "display_average_rating": "4.9",
+                "num_ratings": 180,
+            },
+        },
+    }
+    info = parse_product(product, region="de", today=date(2026, 1, 1))
+    assert info.rating_average == 4.9
+    assert info.rating_count == 180
+    assert info.rating_reviews == 11
+
+    product["rating"] = {"overall_distribution": {"display_average_rating": "0"}}
+    info = parse_product(product, region="de", today=date(2026, 1, 1))
+    assert info.rating_average is None
+    assert info.rating_count is None
+    assert info.rating_reviews is None
+
+    product["rating"] = "invalid"
+    info = parse_product(product, region="de", today=date(2026, 1, 1))
+    assert info.rating_average is None
+
+    product.pop("rating")
+    info = parse_product(product, region="de", today=date(2026, 1, 1))
+    assert info.rating_average is None and info.rating_count is None

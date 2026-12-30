@@ -17,12 +17,20 @@ def make_watch(
     asin: str | None = None,
     region: str = "de",
     languages: str = "german,english",
+    owner: str = "alice",
 ) -> int:
     db.init_db(settings.database_path)
     conn = db.connect(settings.database_path)
     try:
         return db.create_watch(
-            conn, kind=kind, name=name, asin=asin, region=region, languages=languages, now=T0
+            conn,
+            kind=kind,
+            name=name,
+            asin=asin,
+            region=region,
+            languages=languages,
+            now=T0,
+            owner=owner,
         )
     finally:
         conn.close()

@@ -31,6 +31,7 @@
       <h3 class="card-title">{{ title.title }}</h3>
       {% if title.authors %}<p class="card-authors">{{ title.authors|join(', ') }}</p>{% endif %}
       {% if title.release_text %}<p class="card-release">{{ title.release_text }}</p>{% endif %}
+      {% if title.rating_text %}<p class="card-rating">{{ title.rating_text }}</p>{% endif %}
     </div>
   </a>
 </article>
