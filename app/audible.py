@@ -122,6 +122,51 @@ def matches_author(
     return any(normalize_text(str(author.get("name") or "")) == wanted_name for author in authors)
 
 
+def _matching_author_entries(product: dict[str, Any], wanted_name: str) -> list[dict[str, Any]]:
+    return [
+        author
+        for author in _author_entries(product)
+        if normalize_text(str(author.get("name") or "")) == wanted_name
+    ]
+
+
+def author_identity_products(products: list[dict[str, Any]], *, name: str) -> list[dict[str, Any]]:
+    """Keep the products that belong to the author with exactly this name.
+
+    Audible's author filter matches names loosely: it returns titles by other
+    people with a similar name and, for common names, works by namesakes. The
+    contributor ASIN tells them apart. When the results carry more than one
+    ASIN for the exact name, only the dominant ASIN (most titles) is kept and
+    titles whose matching author entry has no ASIN are dropped because they
+    cannot be attributed. Without an ASIN clash, exact-name matches win and
+    entries without an ASIN stay. If nothing matches the name exactly, the
+    unfiltered results stand.
+    """
+    wanted = normalize_text(name)
+    if not wanted:
+        return list(products)
+    exact = [product for product in products if _matching_author_entries(product, wanted)]
+    if not exact:
+        return list(products)
+    counts: dict[str, int] = {}
+    for product in exact:
+        for author in _matching_author_entries(product, wanted):
+            asin = str(author.get("asin") or "").strip().upper()
+            if asin:
+                counts[asin] = counts.get(asin, 0) + 1
+    if len(counts) < 2:
+        return exact
+    dominant = max(counts, key=lambda asin: counts[asin])
+    return [
+        product
+        for product in exact
+        if any(
+            str(author.get("asin") or "").strip().upper() == dominant
+            for author in _matching_author_entries(product, wanted)
+        )
+    ]
+
+
 def matches_narrator(product: dict[str, Any], *, name: str, languages: frozenset[str]) -> bool:
     if not _language_matches(product, languages):
         return False

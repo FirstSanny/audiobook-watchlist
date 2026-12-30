@@ -140,7 +140,11 @@ The UI is a PWA and can be installed from the browser ("Add to home screen" /
   `name` query parameter, a matching watch or local titles). Each page has a
   **Follow** button or a **Following** pill with pause/resume and **Unfollow**.
   Author pages add a language filter (`?language=english`) as chips with counts,
-  built from the languages of the merged local and catalogue titles.
+  built from the languages of the merged local and catalogue titles. Catalogue
+  results are walked across all Audible result pages (no 24-title cut-off);
+  author results only keep titles credited to the author with exactly this name
+  and, when Audible lists several contributor ASINs for that name, only the
+  dominant ASIN (most titles), so namesakes do not appear.
 - A **Follow** creates a watch for the current user's defaults
   (`AUDIBLE_REGION`/`AUDIBLE_LANGUAGES` or the stored settings overrides); an
   identical watch (same kind, case-insensitive name and ASIN) is not created

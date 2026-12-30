@@ -19,6 +19,7 @@ from .audible import (
     AudibleClient,
     AudibleError,
     ProductInfo,
+    author_identity_products,
     matches_series,
     parse_product,
 )
@@ -31,6 +32,8 @@ AudibleClientFactory = Callable[[Settings], Any]
 # The catalogue sorts by -ReleaseDate, so the first pages can be all preorders.
 NEW_ON_AUDIBLE_PAGES = 4
 SERIES_MAX_PAGES = 3
+# Author/narrator pages walk every result page so no work is cut off at 24 titles.
+PERSON_MAX_PAGES = 10
 DISCOVER_SORT = "Relevance"
 CATEGORY_PAGE_SIZE = 24
 _MISSING = object()
@@ -182,7 +185,7 @@ def _collect(
     settings: Settings,
     today: date,
     *,
-    limit: int,
+    limit: int | None,
     series_asin: str | None = None,
     accept: Callable[[dict[str, Any]], bool] | None = None,
 ) -> list[ProductInfo]:
@@ -196,9 +199,22 @@ def _collect(
             continue
         seen.add(info.asin)
         results.append(info)
-        if len(results) >= limit:
+        if limit is not None and len(results) >= limit:
             break
     return results
+
+
+def _fetch_person_products(client: Any, *, max_pages: int, **search: Any) -> list[dict[str, Any]]:
+    """Walk the Audible result pages of an author or narrator query."""
+    products: list[dict[str, Any]] = []
+    for page in range(max_pages):
+        batch = client.search_products(page=page, **search)
+        if not batch:
+            break
+        products.extend(batch)
+        if len(batch) < PAGE_SIZE:
+            break
+    return products
 
 
 def category_tree(
@@ -333,18 +349,26 @@ def author_titles(
     settings: Settings,
     name: str,
     *,
-    limit: int = 24,
+    limit: int | None = None,
     today: date | None = None,
     client_factory: AudibleClientFactory | None = None,
     cache: CatalogCache | None = None,
 ) -> list[ProductInfo] | None:
+    """All catalogue titles of one author.
+
+    Walks every result page: Audible returns prolific authors well beyond one
+    page, and the page's language tabs must count the full list, not the newest
+    24. Results are reduced to the author with this exact name (see
+    :func:`author_identity_products`), so namesakes do not leak in.
+    """
     wanted = " ".join(str(name or "").split())
     if not wanted:
         return []
     day = today or datetime.now(UTC).date()
 
     def fetch(client: Any) -> list[ProductInfo]:
-        products = client.search_products(author=wanted)
+        products = _fetch_person_products(client, max_pages=PERSON_MAX_PAGES, author=wanted)
+        products = author_identity_products(products, name=wanted)
         return _collect(products, settings, day, limit=limit)
 
     return _load(
@@ -360,18 +384,19 @@ def narrator_titles(
     settings: Settings,
     name: str,
     *,
-    limit: int = 24,
+    limit: int | None = None,
     today: date | None = None,
     client_factory: AudibleClientFactory | None = None,
     cache: CatalogCache | None = None,
 ) -> list[ProductInfo] | None:
+    """All catalogue titles narrated by one narrator (every result page)."""
     wanted = " ".join(str(name or "").split())
     if not wanted:
         return []
     day = today or datetime.now(UTC).date()
 
     def fetch(client: Any) -> list[ProductInfo]:
-        products = client.search_products(narrator=wanted)
+        products = _fetch_person_products(client, max_pages=PERSON_MAX_PAGES, narrator=wanted)
         return _collect(products, settings, day, limit=limit)
 
     return _load(
@@ -388,7 +413,7 @@ def series_titles(
     asin: str,
     name: str,
     *,
-    limit: int = 24,
+    limit: int | None = None,
     today: date | None = None,
     client_factory: AudibleClientFactory | None = None,
     cache: CatalogCache | None = None,
@@ -412,7 +437,7 @@ def series_titles(
                     continue
                 seen.add(info.asin)
                 results.append(info)
-                if len(results) >= limit:
+                if limit is not None and len(results) >= limit:
                     return results
             if len(products) < PAGE_SIZE:
                 break

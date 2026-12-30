@@ -10,6 +10,7 @@ import pytest
 from app.audible import (
     AudibleClient,
     AudibleError,
+    author_identity_products,
     matches_author,
     matches_narrator,
     matches_series,
@@ -58,6 +59,45 @@ def test_author_match_falls_back_to_name_only_when_entry_has_no_author_asins() -
     )
     other = products[1]
     assert not matches_author(other, name="Agatha Christie", asin="B000APENBC", languages=languages)
+
+
+def test_author_identity_products_separates_namesakes_by_author_asin() -> None:
+    own = [
+        {"asin": "B0OWN00001", "authors": [{"name": "Richard Schwartz", "asin": "B0043BX5AY"}]},
+        {"asin": "B0OWN00002", "authors": [{"name": "Richard Schwartz", "asin": "B0043BX5AY"}]},
+        {"asin": "B0OWN00003", "authors": [{"name": "Richard Schwartz", "asin": "B0043BX5AY"}]},
+    ]
+    namesake = {
+        "asin": "B0OTHER001",
+        "authors": [{"name": "Richard Schwartz", "asin": "B001IGR1B6"}],
+    }
+    no_asin = {"asin": "B0OTHER002", "authors": [{"name": "Richard Schwartz"}]}
+    similar = {"asin": "B0OTHER003", "authors": [{"name": "Richard C. Schwartz"}]}
+
+    kept = author_identity_products([*own, namesake, no_asin, similar], name="Richard Schwartz")
+
+    assert [product["asin"] for product in kept] == [product["asin"] for product in own]
+
+
+def test_author_identity_products_keeps_asinless_entries_without_an_asin_clash() -> None:
+    asin_entry = {
+        "asin": "B0OWN00001",
+        "authors": [{"name": "Agatha Christie", "asin": "B000APENBC"}],
+    }
+    no_asin = {"asin": "B0OWN00002", "authors": [{"name": "Agatha Christie"}]}
+    similar = {"asin": "B0OTHER001", "authors": [{"name": "Agatha Christie Ltd"}]}
+
+    kept = author_identity_products([asin_entry, no_asin, similar], name="agatha christie")
+
+    assert [product["asin"] for product in kept] == ["B0OWN00001", "B0OWN00002"]
+
+
+def test_author_identity_products_falls_back_when_no_name_matches_exactly() -> None:
+    products = [
+        {"asin": "B0ONE00001", "authors": [{"name": "A. Christie", "asin": "B000APENBC"}]},
+        {"asin": "B0ONE00002", "authors": [{"name": "Agatha M. Christie"}]},
+    ]
+    assert author_identity_products(products, name="Agatha Christie") == products
 
 
 def test_narrator_match_uses_name_and_language() -> None:

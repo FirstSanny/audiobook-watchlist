@@ -5,7 +5,7 @@ from typing import Any
 
 from app import catalog, db
 from app.abs_client import build_abs_index
-from app.audible import AudibleError, parse_product
+from app.audible import PAGE_SIZE, AudibleError, parse_product
 from app.config import Settings
 from app.main import next_scan_datetime
 from tests.conftest import client_for, set_session
@@ -98,12 +98,19 @@ class FakeCatalog:
         if self.fail:
             raise AudibleError("catalogue down")
         if author is not None:
-            return list(self.author_results.get(author, []))
+            return self._page_of(self.author_results.get(author, []), page)
         if narrator is not None:
-            return list(self.narrator_results.get(narrator, []))
+            return self._page_of(self.narrator_results.get(narrator, []), page)
         if keywords is not None:
             return list(self.keyword_results.get(keywords, []))
         return list(self.pages[page]) if page < len(self.pages) else []
+
+    @staticmethod
+    def _page_of(results: list, page: int) -> list[dict]:
+        """A list of products answers every page; a list of lists is paginated."""
+        if results and isinstance(results[0], list):
+            return list(results[page]) if page < len(results) else []
+        return list(results)
 
     def categories(self, *, num_levels: int = 2) -> list[dict]:
         self.calls.append(("categories", num_levels))
@@ -2047,3 +2054,42 @@ def test_author_page_filters_titles_by_language(settings: Settings) -> None:
         fallback = client.get("/authors/Zogarth", params={"language": "klingon"})
         assert "Lokales Buch" in fallback.text
         assert "English Book" in fallback.text
+
+
+def test_author_page_pages_through_every_catalogue_result(settings: Settings) -> None:
+    first_page = [
+        catalog_product(f"B0PAGE{index:04d}", f"Catalogue Title {index}", authors=("Zogarth",))
+        for index in range(PAGE_SIZE)
+    ]
+    second_page = [catalog_product("B0PAGE9999", "Catalogue Title 51", authors=("Zogarth",))]
+    fake = FakeCatalog(author_results={"Zogarth": [first_page, second_page]})
+    with client_for(
+        settings, user="alice", csrf="tok", audible_factory=lambda _settings: fake
+    ) as client:
+        page = client.get("/authors/Zogarth")
+        assert "Catalogue Title 0" in page.text
+        assert "Catalogue Title 51" in page.text
+        assert ">51</span>" in page.text
+        assert ("search", 1, "Zogarth", None, None) in fake.calls
+
+
+def test_author_page_keeps_only_the_namesake_with_the_dominant_author_asin(
+    settings: Settings,
+) -> None:
+    own = []
+    for index in range(2):
+        product = catalog_product(
+            f"B0OWN{index:05d}", f"Eigenes Werk {index}", authors=("Richard Schwartz",)
+        )
+        product["authors"][0]["asin"] = "B0043BX5AY"
+        own.append(product)
+    namesake = catalog_product("B0OTHER001", "Fremdes Werk", authors=("Richard Schwartz",))
+    namesake["authors"][0]["asin"] = "B001IGR1B6"
+    fake = FakeCatalog(author_results={"Richard Schwartz": [*own, namesake]})
+    with client_for(
+        settings, user="alice", csrf="tok", audible_factory=lambda _settings: fake
+    ) as client:
+        page = client.get("/authors/Richard%20Schwartz")
+        assert "Eigenes Werk 0" in page.text
+        assert "Eigenes Werk 1" in page.text
+        assert "Fremdes Werk" not in page.text
