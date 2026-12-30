@@ -585,25 +585,37 @@ def abs_item(
 
 def test_recs_fragment_requires_login(settings: Settings) -> None:
     with client_for(settings) as client:
-        response = client.get("/history/recs", follow_redirects=False)
+        response = client.get("/recommendations", follow_redirects=False)
     assert response.status_code == 302
     assert response.headers["location"] == "/auth/login"
 
 
-def test_history_page_loads_recommendations_fragment(settings: Settings) -> None:
+def test_discover_page_loads_recommendations_fragment_at_the_top(settings: Settings) -> None:
     with history_client(settings) as client:
-        page = client.get("/history?wish=Fantasy")
-    assert 'data-recs-src="/history/recs?wish=Fantasy"' in page.text
-    assert "history.js" in page.text
+        page = client.get("/discover")
+        wished = client.get("/discover?wish=Fantasy")
+        search = client.get("/discover?q=Primal")
+    assert 'id="discover-recs"' in page.text
+    assert 'data-recs-src="/recommendations"' in page.text
+    assert "recs.js" in page.text
+    assert page.text.index("discover-recs") < page.text.index("search-page-form")
+    assert 'data-recs-src="/recommendations?wish=Fantasy"' in wished.text
+    assert "discover-recs" not in search.text
+    assert "recs.js" not in search.text
 
+
+def test_history_page_has_no_recommendations_panel(settings: Settings) -> None:
     with history_client(settings) as client:
-        plain = client.get("/history")
-    assert 'data-recs-src="/history/recs"' in plain.text
+        page = client.get("/history")
+        full = client.get("/history?full=1")
+    assert "history-recs" not in page.text
+    assert "recs.js" not in page.text
+    assert "discover-recs" not in full.text
 
 
 def test_recs_fragment_shows_history_rails_without_llm(settings: Settings) -> None:
     with history_client(settings) as client:
-        fragment = client.get("/history/recs")
+        fragment = client.get("/recommendations")
     assert fragment.status_code == 200
     assert "Recommendations" in fragment.text
     assert "Because you listened to Anna Example" in fragment.text
@@ -618,7 +630,7 @@ def test_recs_fragment_shows_history_rails_without_llm(settings: Settings) -> No
 def test_recs_fragment_without_history_still_offers_the_wish_box(settings: Settings) -> None:
     unconfigured = settings.model_copy(update={"abs_base_url": "", "abs_api_key": ""})
     with client_for(unconfigured, user="akadmin", csrf="tok") as client:
-        fragment = client.get("/history/recs")
+        fragment = client.get("/recommendations")
     assert fragment.status_code == 200
     assert "Recommendations" in fragment.text
     assert 'name="wish"' in fragment.text
@@ -639,7 +651,7 @@ def test_recs_fragment_renders_llm_picks_with_reasons(settings: Settings) -> Non
         ),
     )
     with history_client(active, llm_factory=lambda _settings: llm) as client:
-        fragment = client.get("/history/recs?wish=Fantasy%20mit%20Kampf")
+        fragment = client.get("/recommendations?wish=Fantasy%20mit%20Kampf")
     assert fragment.status_code == 200
     assert "Picked for you" in fragment.text
     assert "Genau dein Wunsch: Kampf mit Figuren." in fragment.text
@@ -660,8 +672,8 @@ def test_recs_fragment_caches_llm_results_per_wish(settings: Settings) -> None:
         json.dumps({"picks": [{"asin": "B0RANK0001", "reason": "passt"}]}),
     )
     with history_client(active, llm_factory=lambda _settings: llm) as client:
-        first = client.get("/history/recs?wish=Fantasy")
-        second = client.get("/history/recs?wish=Fantasy")
+        first = client.get("/recommendations?wish=Fantasy")
+        second = client.get("/recommendations?wish=Fantasy")
     assert "passt" in first.text
     assert "passt" in second.text
     assert len(llm.calls) == 2  # second request served from the cache
@@ -671,7 +683,7 @@ def test_recs_fragment_reports_llm_errors_and_keeps_rails(settings: Settings) ->
     active = llm_settings(settings)
     llm = FakeLlm(LlmError("LLM returned HTTP 500: kaputt"))
     with history_client(active, llm_factory=lambda _settings: llm) as client:
-        fragment = client.get("/history/recs?wish=Fantasy")
+        fragment = client.get("/recommendations?wish=Fantasy")
     assert "The LLM request failed: LLM returned HTTP 500: kaputt" in fragment.text
     assert "Because you listened to Anna Example" in fragment.text
 
@@ -683,7 +695,7 @@ def test_recs_fragment_reports_empty_picks(settings: Settings) -> None:
         json.dumps({"picks": []}),
     )
     with history_client(active, llm_factory=lambda _settings: llm) as client:
-        fragment = client.get("/history/recs?wish=Unmoeglich")
+        fragment = client.get("/recommendations?wish=Unmoeglich")
     assert "The model did not pick any of the candidates" in fragment.text
 
 
@@ -694,7 +706,7 @@ def test_empty_wish_runs_history_only_recommendation(settings: Settings) -> None
         json.dumps({"picks": [{"asin": "B0RANK0001", "reason": "aus dem Verlauf"}]}),
     )
     with history_client(active, llm_factory=lambda _settings: llm) as client:
-        fragment = client.get("/history/recs?wish=")
+        fragment = client.get("/recommendations?wish=")
     assert "aus dem Verlauf" in fragment.text
     assert "no wish" in user_prompt(llm.calls[0]).lower()
 
@@ -842,7 +854,7 @@ def test_recs_fragment_lists_unheard_library_titles(settings: Settings) -> None:
         ],
     )
     with history_client(active, abs_fake=fake_abs) as client:
-        fragment = client.get("/history/recs")
+        fragment = client.get("/recommendations")
     assert fragment.status_code == 200
     assert "In Audiobookshelf, not listened yet" in fragment.text
     assert "2 unlistened titles in your library" in fragment.text
@@ -867,7 +879,7 @@ def test_recs_fragment_library_shelf_uses_catalogue_link_without_public_url(
     fake_abs = history_fake()
     fake_abs.items = [abs_item("item-plain", "Ohne ABS-URL", asin="B0LIB00009")]
     with history_client(active, abs_fake=fake_abs) as client:
-        fragment = client.get("/history/recs")
+        fragment = client.get("/recommendations")
     shelf = fragment.text.split("not listened yet", 1)[1]
     # Without ABS_PUBLIC_URL the ABS_BASE_URL fallback is used, like everywhere else.
     assert 'href="http://abs.example.com/item/item-plain"' in shelf
@@ -877,7 +889,7 @@ def test_recs_fragment_survives_library_failure(settings: Settings) -> None:
     fake_abs = history_fake()
     fake_abs.fail_items = True
     with history_client(settings, abs_fake=fake_abs) as client:
-        fragment = client.get("/history/recs")
+        fragment = client.get("/recommendations")
     assert fragment.status_code == 200
     assert "Because you listened to Anna Example" in fragment.text
     assert "not listened yet" not in fragment.text
@@ -886,7 +898,7 @@ def test_recs_fragment_survives_library_failure(settings: Settings) -> None:
 def test_recs_fragment_without_history_hides_library_shelf(settings: Settings) -> None:
     unconfigured = settings.model_copy(update={"abs_base_url": "", "abs_api_key": ""})
     with client_for(unconfigured, user="akadmin", csrf="tok") as client:
-        fragment = client.get("/history/recs")
+        fragment = client.get("/recommendations")
     assert fragment.status_code == 200
     assert "not listened yet" not in fragment.text
     assert "unlistened titles" not in fragment.text
@@ -925,7 +937,7 @@ def test_recs_fragment_drops_titles_already_in_the_library_shelf(settings: Setti
         ),
     )
     with history_client(active, llm_factory=lambda _settings: llm, abs_fake=fake_abs) as client:
-        fragment = client.get("/history/recs?wish=Fantasy")
+        fragment = client.get("/recommendations?wish=Fantasy")
     assert "wirklich neu" in fragment.text
     assert "steht schon im Regal" not in fragment.text
     # The library title is shown once, in the shelf, not again as a pick.
@@ -942,7 +954,7 @@ def test_recs_fragment_drops_rail_titles_that_sit_in_the_library(settings: Setti
         abs_item("item-dup", "Neues von Anna", author="Zogarth", asin="B0LIBR0001"),
     ]
     with history_client(settings, abs_fake=fake_abs) as client:
-        fragment = client.get("/history/recs")
+        fragment = client.get("/recommendations")
     assert "Because you listened to Anna Example" not in fragment.text
     assert "Der Kampf des Drachen" in fragment.text
     assert fragment.text.count("Neues von Anna") == 1
@@ -1157,7 +1169,7 @@ def test_german_ui_translates_recommendations(settings: Settings) -> None:
     finally:
         conn.close()
     with history_client(settings) as client:
-        fragment = client.get("/history/recs")
+        fragment = client.get("/recommendations")
     assert "Empfehlungen" in fragment.text
     assert "Weil du Anna Example gehört hast" in fragment.text
     assert "Mehr Fantasy" in fragment.text

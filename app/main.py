@@ -1848,10 +1848,15 @@ def create_app(
         category: str | None = None,
         sort: str | None = None,
         page: int = 0,
+        wish: str | None = None,
     ) -> HTMLResponse:
         current_user = str(request.session.get("user") or "")
         query = " ".join((q or "").split())
         category_id = (category or "").strip()
+        wish_text = _clean_wish(wish)
+        recs_url = "/recommendations" + (
+            "?" + urlencode({"wish": wish_text}) if wish is not None else ""
+        )
         sort_keys = {key for key, _, _ in DISCOVER_BROWSE_SORTS}
         sort_key = sort if sort in sort_keys else "best"
         page_number = max(0, min(int(page), 100))
@@ -1900,6 +1905,9 @@ def create_app(
                 "bestsellers": [],
                 "new_titles": [],
                 "top_rated": [],
+                "wish": wish_text,
+                "recs_url": recs_url,
+                "show_recs": not (query or category_id),
             }
         )
         if query:
@@ -3019,12 +3027,7 @@ def create_app(
         sort: str = "newest",
         page: str = "1",
         full: str = "",
-        wish: str | None = None,
     ) -> HTMLResponse:
-        wish_text = _clean_wish(wish)
-        recs_url = "/history/recs" + (
-            "?" + urlencode({"wish": wish_text}) if wish is not None else ""
-        )
         if (full or "") == "1":
             state, context = _history_data(
                 request,
@@ -3036,8 +3039,6 @@ def create_app(
                 page=page,
             )
             context["full_render"] = state == "ok"
-            context["wish"] = wish_text
-            context["recs_url"] = recs_url
             return templates.TemplateResponse(request=request, name="history.html", context=context)
 
         current_user = str(request.session.get("user") or "")
@@ -3090,8 +3091,6 @@ def create_app(
                 "full_render": False,
                 "rows_url": "/history/rows?" + urlencode(params),
                 "full_url": "/history?full=1&" + urlencode(params),
-                "wish": wish_text,
-                "recs_url": recs_url,
             }
         )
         if reason != "ok" or abs_user is None or not str(abs_user.get("id") or "").strip():
@@ -3122,9 +3121,9 @@ def create_app(
             request=request, name="history_data.html", context=context
         )
 
-    @app.get("/history/recs", response_class=HTMLResponse)
-    def history_recs(request: Request, wish: str | None = None) -> HTMLResponse:
-        """Recommendation panel for the listening history (history shelves + LLM wish)."""
+    @app.get("/recommendations", response_class=HTMLResponse)
+    def recommendations(request: Request, wish: str | None = None) -> HTMLResponse:
+        """Recommendation panel for Discover (history shelves + ABB shelf + LLM wish)."""
         current_user = str(request.session.get("user") or "")
         wish_text = _clean_wish(wish)
         wish_requested = wish is not None

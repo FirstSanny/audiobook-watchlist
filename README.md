@@ -40,7 +40,7 @@ It does not download anything. It reports new titles and tracks the path from
 - Marks preorders on cover grids and clears the preorder flag on the release
   date; newly available titles trigger the same digest mail and ntfy push as new
   and arrived titles.
-- Recommends titles on the listening history page: shelves for the most-listened
+- Recommends titles at the top of Discover: shelves for the most-listened
   author and genre (real catalogue titles not yet in Audiobookshelf or on the
   watchlist), plus an optional free-text wish — "fantasy with fights, but not
   too combat-heavy" — answered by a configurable OpenAI-compatible LLM endpoint
@@ -139,19 +139,22 @@ The UI is a PWA and can be installed from the browser ("Add to home screen" /
   `ABS_BASE_URL` and `ABS_API_KEY` configured (on `/settings` or in the
   environment); without a matching Audiobookshelf user it explains which email
   and username were looked up.
-- The listening page also loads its recommendation panel from
-  `GET /history/recs?wish=` as an HTML fragment (same pattern as
-  `/history/rows`). Without a wish it shows history shelves: "Because you
-  listened to <author>" (catalogue titles by the most-listened author) and
-  "More <genre>" (top-rated titles in the Audible category matching the
-  top genre), skipping titles already in Audiobookshelf, on the watchlist or
-  already listened. With `?wish=<text>` and a configured LLM the panel calls the
-  model twice: first to plan the search (category ids from the Audible category
-  tree, keywords, authors), then with up to 40 real catalogue candidates to pick
-  at most 8 titles with a one-sentence reason, shown as cards with the reason.
-  An empty wish asks the model to recommend from the listening history alone.
-  Results are cached for ten minutes per user, wish and history; LLM errors are
-  shown in the panel and the history shelves stay visible.
+- Discover starts with a recommendation panel: an HTML fragment from
+  `GET /recommendations?wish=` loaded asynchronously (`recs.js`) into
+  `#discover-recs`, so the page paints first. The panel only exists on the
+  Discover landing view — not on search or category pages and no longer on
+  `/history`. Without a wish it shows history shelves: "Because you listened to
+  <author>" (catalogue titles by the most-listened author) and "More <genre>"
+  (top-rated titles in the Audible category matching the top genre), skipping
+  titles already in Audiobookshelf, on the watchlist or already listened. With
+  `?wish=<text>` (the panel form submits `GET /discover?wish=…`, which renders
+  the landing page and loads the fragment with the wish) and a configured LLM the
+  panel calls the model twice: first to plan the search (category ids from the
+  Audible category tree, keywords, authors), then with up to 40 real catalogue
+  candidates to pick at most 8 titles with a one-sentence reason, shown as cards
+  with the reason. An empty wish asks the model to recommend from the listening
+  history alone. Results are cached for ten minutes per user, wish and history;
+  LLM errors are shown in the panel and the history shelves stay visible.
 - The same panel carries an **In Audiobookshelf, not listened yet** shelf: titles
   from the configured Audiobookshelf library that have no listening session for
   this user. Series the listener is already into come first, then the most
@@ -326,7 +329,7 @@ All settings come from environment variables. Copy `.env.example` and adjust it.
 | `NTFY_URL` | empty | no | ntfy server base URL, for example `https://ntfy.sh`. |
 | `NTFY_TOPIC` | empty | no | ntfy topic name. |
 | `NTFY_TOKEN` | empty | no | Optional ntfy access token sent as `Authorization: Bearer *** |
-| `LLM_ENABLED` | `false` | no | Enables wish-based recommendations on the listening page. Requires `LLM_BASE_URL` and `LLM_MODEL`. |
+| `LLM_ENABLED` | `false` | no | Enables wish-based recommendations at the top of Discover. Requires `LLM_BASE_URL` and `LLM_MODEL`. |
 | `LLM_BASE_URL` | empty | no | OpenAI-compatible base URL ending in `/v1`, for example the Hermes API server (`http://<host>:8642/v1`) or a LiteLLM proxy. The app calls `<base>/chat/completions`. |
 | `LLM_MODEL` | empty | no | Model name sent to the endpoint, for example `hermes-agent` or `nemotron-3-ultra`. |
 | `LLM_API_KEY` | empty | no | Bearer token for the endpoint, sent as `Authorization: Bearer <key>` when set. |

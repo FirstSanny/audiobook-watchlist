@@ -1,7 +1,7 @@
 <section class="panel reco-panel" aria-labelledby="reco-heading">
   <h2 id="reco-heading">{{ t('Recommendations') }}</h2>
   <p class="lede reco-lede">{{ t('Describe what you feel like listening to. The model sees your listening history, the Audible categories and real catalogue titles, and picks from those.') }}</p>
-  <form class="reco-form" method="get" action="/history">
+  <form class="reco-form" method="get" action="/discover">
     <label for="reco-wish">{{ t('What do you feel like listening to?') }}
       <input id="reco-wish" type="search" name="wish" value="{{ wish }}" maxlength="500" placeholder="{{ t('e.g. fantasy with fights, but not too combat-heavy') }}" autocomplete="off" spellcheck="false">
     </label>

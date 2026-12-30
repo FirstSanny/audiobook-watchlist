@@ -6,6 +6,13 @@
   <p class="lede">{{ t('Browse categories, bestsellers and new releases, or search the Audible catalogue.') }}</p>
 </div>
 
+{% if show_recs %}
+<div id="discover-recs" data-recs-src="{{ recs_url }}">
+  <p class="history-loading" role="status">{{ t('Loading recommendations…') }}</p>
+</div>
+<script src="/static/recs.js" defer></script>
+{% endif %}
+
 <form class="search-page-form" method="get" action="/discover" role="search">
   <label for="discover-q">{{ t('Search the Audible catalogue') }}
     <input id="discover-q" type="search" name="q" value="{{ q }}" placeholder="{{ t('Title, author, narrator or series') }}" maxlength="200" autocomplete="off" spellcheck="false">
