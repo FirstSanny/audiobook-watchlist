@@ -13,7 +13,7 @@ from app.config import Settings
 from app.recommender import LlmClient, LlmError
 from tests.conftest import client_for
 from tests.test_history import USERS, FakeHistoryAbs, make_session
-from tests.test_routes import FakeCatalog, catalog_product
+from tests.test_routes import FakeCatalog, catalog_product, make_title, make_watch
 
 T0 = "2026-12-25T00:00:00Z"
 CATEGORY_TREE = [
@@ -623,17 +623,19 @@ def test_recs_fragment_shows_history_rails_without_llm(settings: Settings) -> No
     assert "B0AUTHOR01" in fragment.text
     assert "B0RANK0001" in fragment.text
     assert "Wish-based recommendations need an LLM connection." in fragment.text
-    assert 'name="wish"' in fragment.text
+    assert 'name="wish"' not in fragment.text
     assert "Picked for you" not in fragment.text
 
 
-def test_recs_fragment_without_history_still_offers_the_wish_box(settings: Settings) -> None:
+def test_recs_fragment_without_history_explains_the_missing_connection(
+    settings: Settings,
+) -> None:
     unconfigured = settings.model_copy(update={"abs_base_url": "", "abs_api_key": ""})
     with client_for(unconfigured, user="akadmin", csrf="tok") as client:
         fragment = client.get("/recommendations")
     assert fragment.status_code == 200
     assert "Recommendations" in fragment.text
-    assert 'name="wish"' in fragment.text
+    assert 'name="wish"' not in fragment.text
     assert "Connect Audiobookshelf" in fragment.text
 
 
@@ -1173,3 +1175,105 @@ def test_german_ui_translates_recommendations(settings: Settings) -> None:
     assert "Empfehlungen" in fragment.text
     assert "Weil du Anna Example gehört hast" in fragment.text
     assert "Mehr Fantasy" in fragment.text
+
+
+def test_discover_search_switch_serves_both_modes(settings: Settings) -> None:
+    fake = FakeCatalog(
+        categories=CATEGORY_TREE,
+        keyword_results={"primal": [catalog_product("B0CAT00001", "Primal Hunter 13")]},
+    )
+    with client_for(
+        settings, user="alice", csrf="tok", audible_factory=lambda _settings: fake
+    ) as client:
+        landing = client.get("/discover")
+        assert 'id="search-combined"' in landing.text
+        assert 'data-mode="catalog"' in landing.text
+        assert 'id="unified-mode" value="catalog"' in landing.text
+        assert 'class="seg-btn" data-mode="catalog" aria-pressed="true"' in landing.text
+        assert 'class="seg-btn" data-mode="ai" aria-pressed="false"' in landing.text
+        assert 'name="wish"' not in landing.text
+        assert 'id="unified-chips"' in landing.text
+        assert "discover-search.js" in landing.text
+
+        results = client.get("/discover", params={"q": "primal"})
+        assert 'id="unified-mode" value="catalog"' in results.text
+        assert 'value="primal"' in results.text
+        assert "Primal Hunter 13" in results.text
+        assert 'id="discover-recs"' not in results.text
+
+        calls_before = len(fake.calls)
+        ai = client.get("/discover", params={"q": "Fantasy mit Kampf", "mode": "ai"})
+        assert ai.status_code == 200
+        assert 'data-mode="ai"' in ai.text
+        assert 'class="seg-btn" data-mode="ai" aria-pressed="true"' in ai.text
+        assert 'id="unified-mode" value="ai"' in ai.text
+        assert 'value="Fantasy mit Kampf"' in ai.text
+        assert "Get recommendations" in ai.text
+        assert 'data-recs-src="/recommendations?wish=Fantasy+mit+Kampf"' in ai.text
+        assert 'id="discover-recs"' in ai.text
+        assert 'id="unified-chips" hidden' in ai.text
+        assert len(fake.calls) == calls_before  # AI mode does not search the catalogue
+
+
+def test_discover_search_ai_mode_with_empty_wish_asks_history_only(settings: Settings) -> None:
+    fake = FakeCatalog(categories=CATEGORY_TREE)
+    with client_for(
+        settings, user="alice", csrf="tok", audible_factory=lambda _settings: fake
+    ) as client:
+        page = client.get("/discover", params={"q": "", "mode": "ai"})
+    assert page.status_code == 200
+    assert 'data-mode="ai"' in page.text
+    assert 'data-recs-src="/recommendations?wish="' in page.text
+    assert 'id="discover-recs"' in page.text
+
+
+def test_wish_deep_link_still_selects_the_ai_mode(settings: Settings) -> None:
+    fake = FakeCatalog(categories=CATEGORY_TREE)
+    with client_for(
+        settings, user="alice", csrf="tok", audible_factory=lambda _settings: fake
+    ) as client:
+        page = client.get("/discover", params={"wish": "Weltraum"})
+    assert 'data-mode="ai"' in page.text
+    assert 'value="Weltraum"' in page.text
+    assert 'data-recs-src="/recommendations?wish=Weltraum"' in page.text
+
+
+def test_header_search_points_to_discover_and_hides_on_discover(settings: Settings) -> None:
+    fake = FakeCatalog(categories=CATEGORY_TREE)
+    with client_for(
+        settings, user="alice", csrf="tok", audible_factory=lambda _settings: fake
+    ) as client:
+        home = client.get("/")
+        watched = client.get("/watched")
+        discover = client.get("/discover")
+    assert 'action="/discover"' in home.text
+    assert 'action="/search"' not in home.text
+    assert 'id="header-search"' in home.text
+    assert 'id="header-search"' in watched.text
+    assert 'id="header-search"' not in discover.text
+    assert 'id="header-search-mobile"' not in discover.text
+    assert discover.text.count('action="/discover"') == 1  # only the unified form
+
+
+def test_discover_search_lists_watched_titles_missing_from_the_catalogue(
+    settings: Settings,
+) -> None:
+    fake = FakeCatalog(categories=CATEGORY_TREE)
+    with client_for(
+        settings, user="alice", csrf="tok", audible_factory=lambda _settings: fake
+    ) as client:
+        watch_id = make_watch(settings, kind="author", name="Sondria", asin=None, owner="alice")
+        make_title(
+            settings,
+            "B0LOCAL001",
+            watch_id=watch_id,
+            title="Sondria Sonderband",
+            authors=("Sondria",),
+            watch_owner="alice",
+            release="2027-01-01",
+        )
+        page = client.get("/discover", params={"q": "sonderband"})
+    assert page.status_code == 200
+    assert 'class="result-item result-title"' in page.text
+    assert "Sondria Sonderband" in page.text
+    assert 'href="/titles/B0LOCAL001"' in page.text

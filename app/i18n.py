@@ -460,6 +460,15 @@ TRANSLATIONS: dict[str, str] = {
         "Verbinde Audiobookshelf, um Empfehlungen mit deinem Hörverlauf zu personalisieren."
     ),
     "In Audiobookshelf, not listened yet": "In Audiobookshelf, noch nicht gehört",
+    "Search mode": "Suchmodus",
+    "Catalogue": "Katalog",
+    "AI recommendation": "KI-Empfehlung",
+    "Instant catalogue search for titles, authors, narrators and series.": (
+        "Sofortige Katalogsuche nach Titeln, Autoren, Sprechern und Serien."
+    ),
+    "The model sees your listening history and real catalogue titles. Takes about 15–25 seconds.": (
+        "Das Modell sieht deinen Hörverlauf und echte Katalogtitel. Dauert etwa 15–25 Sekunden."
+    ),
     "{count} unlistened titles in your library": "{count} ungehörte Titel in deiner Bibliothek",
     "An OpenAI-compatible chat endpoint suggests titles for a free-text wish. It receives the "
     "listening history, the Audible category tree and real catalogue titles as candidates.": (

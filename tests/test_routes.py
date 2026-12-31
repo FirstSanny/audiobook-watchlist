@@ -248,7 +248,8 @@ def test_new_page_shows_grid_and_empty_state(settings: Settings) -> None:
         assert "No new titles right now" in empty.text
         assert 'href="/watched"' in empty.text
         assert 'href="/lists"' in empty.text
-        assert 'action="/search"' in empty.text
+        assert 'action="/discover"' in empty.text
+        assert 'action="/search"' not in empty.text
 
         watch_id = make_watch(settings)
         make_title(settings, "B0TEST0001", watch_id=watch_id, title="New Book")
@@ -1138,7 +1139,8 @@ def test_discover_landing_browses_categories_and_shelves(settings: Settings) -> 
         assert "Rated Book" in page.text
         assert 'class="card-rail"' in page.text
         assert 'class="category-tile"' in page.text
-        assert "Enter a title, author, narrator or series name" in page.text
+        assert 'id="search-combined"' in page.text
+        assert 'class="example-chip"' in page.text
 
         calls_before = len(fake.calls)
         cached = client.get("/discover")
@@ -1274,7 +1276,7 @@ def test_discover_lists_titles_and_entity_links(settings: Settings) -> None:
     ) as client:
         empty = client.get("/discover")
         assert empty.status_code == 200
-        assert "Enter a title, author, narrator or series name" in empty.text
+        assert 'id="search-combined"' in empty.text
         assert "Browse by category" not in empty.text
         assert 'class="example-chip"' in empty.text
 
@@ -1826,7 +1828,7 @@ def test_discover_result_layout_has_entity_cards_and_nav(settings: Settings) -> 
         assert page.text.count('class="result-item result-series"') == 1
         assert "Best matches for" in page.text
         empty = client.get("/discover")
-        assert 'class="empty-state"' in empty.text
+        assert 'id="search-combined"' in empty.text
         assert 'class="example-chip"' in empty.text
 
 

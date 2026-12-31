@@ -13,12 +13,45 @@
 <script src="/static/recs.js" defer></script>
 {% endif %}
 
-<form class="search-page-form" method="get" action="/discover" role="search">
-  <label for="discover-q">{{ t('Search the Audible catalogue') }}
-    <input id="discover-q" type="search" name="q" value="{{ q }}" placeholder="{{ t('Title, author, narrator or series') }}" maxlength="200" autocomplete="off" spellcheck="false">
-  </label>
-  <button type="submit" class="button">{{ t('Discover') }}</button>
-</form>
+<section class="search-combined" id="search-combined"
+  data-mode="{{ search_mode }}"
+  data-remember="{{ '1' if not q and not wish and not category_id else '0' }}"
+  data-label-catalog="{{ t('Search the Audible catalogue') }}"
+  data-placeholder-catalog="{{ t('Title, author, narrator or series') }}"
+  data-button-catalog="{{ t('Search') }}"
+  data-hint-catalog="{{ t('Instant catalogue search for titles, authors, narrators and series.') }}"
+  data-label-ai="{{ t('What do you feel like listening to?') }}"
+  data-placeholder-ai="{{ t('e.g. fantasy with fights, but not too combat-heavy') }}"
+  data-button-ai="{{ t('Get recommendations') }}"
+  data-hint-ai="{{ t('The model sees your listening history and real catalogue titles. Takes about 15–25 seconds.') }}"
+  aria-label="{{ t('Search') }}">
+  <div class="seg" role="group" aria-label="{{ t('Search mode') }}">
+    <button type="button" class="seg-btn" data-mode="catalog" aria-pressed="{{ 'true' if search_mode == 'catalog' else 'false' }}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><line x1="16.5" y1="16.5" x2="21" y2="21"></line></svg>
+      {{ t('Catalogue') }}
+    </button>
+    <button type="button" class="seg-btn" data-mode="ai" aria-pressed="{{ 'true' if search_mode == 'ai' else 'false' }}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 3l1.7 4.3L18 9l-4.3 1.7L12 15l-1.7-4.3L6 9l4.3-1.7z"></path><path d="M18.5 15.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"></path></svg>
+      {{ t('AI recommendation') }}
+    </button>
+  </div>
+  <form class="search-page-form search-unified" method="get" action="/discover" role="search" id="unified-search-form">
+    <input type="hidden" name="mode" id="unified-mode" value="{{ search_mode }}">
+    <label for="unified-q"><span id="unified-label">{% if search_mode == 'ai' %}{{ t('What do you feel like listening to?') }}{% else %}{{ t('Search the Audible catalogue') }}{% endif %}</span>
+      <input id="unified-q" type="search" name="q" value="{{ wish if search_mode == 'ai' else q }}" placeholder="{% if search_mode == 'ai' %}{{ t('e.g. fantasy with fights, but not too combat-heavy') }}{% else %}{{ t('Title, author, narrator or series') }}{% endif %}" maxlength="500" autocomplete="off" spellcheck="false">
+    </label>
+    <button type="submit" class="button" id="unified-go">{% if search_mode == 'ai' %}{{ t('Get recommendations') }}{% else %}{{ t('Search') }}{% endif %}</button>
+  </form>
+  <p class="hint" id="unified-hint">{% if search_mode == 'ai' %}{{ t('The model sees your listening history and real catalogue titles. Takes about 15–25 seconds.') }}{% else %}{{ t('Instant catalogue search for titles, authors, narrators and series.') }}{% endif %}</p>
+  <p class="example-chips" id="unified-chips"{% if search_mode == 'ai' %} hidden{% endif %}>
+    <span class="example-label">{{ t('Try one of these:') }}</span>
+    <a class="example-chip" href="/discover?q=Primal%20Hunter">Primal Hunter</a>
+    <a class="example-chip" href="/discover?q=Agatha%20Christie">Agatha Christie</a>
+    <a class="example-chip" href="/discover?q=David%20Nathan">David Nathan</a>
+    <a class="example-chip" href="/discover?q=Dungeon%20Crawler%20Carl">Dungeon Crawler Carl</a>
+  </p>
+</section>
+<script src="/static/discover-search.js" defer></script>
 
 {% if q %}
 {% if catalog_unavailable %}
@@ -118,18 +151,6 @@
 {% endif %}
 {% endif %}
 {% else %}
-<div class="empty-state">
-  <h2>{{ t('What do you want to listen to next?') }}</h2>
-  <p>{{ t('Enter a title, author, narrator or series name to search the Audible catalogue.') }}</p>
-  <p class="example-label">{{ t('Try one of these:') }}</p>
-  <p class="example-chips">
-    <a class="example-chip" href="/discover?q=Primal%20Hunter">Primal Hunter</a>
-    <a class="example-chip" href="/discover?q=Agatha%20Christie">Agatha Christie</a>
-    <a class="example-chip" href="/discover?q=David%20Nathan">David Nathan</a>
-    <a class="example-chip" href="/discover?q=Dungeon%20Crawler%20Carl">Dungeon Crawler Carl</a>
-  </p>
-</div>
-
 {% if catalog_unavailable %}
 <div class="empty-state">
   <h2>{{ t('The catalogue is taking a break') }}</h2>

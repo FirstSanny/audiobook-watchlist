@@ -1178,6 +1178,7 @@ def _discover_results(
     *,
     abs_index: AbsIndex | None = None,
     abs_link_base: str = "",
+    local_views: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """One mixed, best-match sorted list of titles, authors, narrators and series."""
     items: list[dict[str, Any]] = []
@@ -1259,6 +1260,38 @@ def _discover_results(
                     "asin": key if kind == "series" else "",
                 }
             )
+
+    # Watchlist titles the catalogue search did not return (manual watches, removed editions).
+    found_asins = {str(info.asin).upper() for info in found}
+    needle = query.casefold()
+    for index, view in enumerate(local_views or []):
+        asin = str(view.get("asin") or "").upper()
+        if not asin or asin in found_asins or not _title_matches(view, needle):
+            continue
+        title_text = str(view.get("title") or "")
+        authors_text = ", ".join(str(author) for author in view.get("authors") or [])
+        series_text = str(view.get("series_name") or "")
+        if series_text and view.get("sequence"):
+            series_text += f" #{view['sequence']}"
+        items.append(
+            {
+                "kind": "title",
+                "score": _match_score(query, f"{title_text} {authors_text}"),
+                "order": 1000 + index,
+                "asin": view.get("asin"),
+                "title": title_text,
+                "subtitle": view.get("subtitle"),
+                "authors_text": authors_text,
+                "series_text": series_text,
+                "release_text": view.get("release_text") or "",
+                "rating_text": view.get("rating_text") or "",
+                "cover_url": view.get("cover_url"),
+                "cover_letter": view.get("cover_letter") or title_text[:1].upper() or "?",
+                "in_abs": bool(view.get("in_abs")),
+                "is_preorder": bool(view.get("is_preorder")),
+                "url": f"/titles/{view.get('asin')}",
+            }
+        )
 
     kind_priority = {"title": 0, "series": 1, "author": 2, "narrator": 3}
     items.sort(key=lambda item: (-int(item["score"]), kind_priority[item["kind"]], item["order"]))
@@ -1849,13 +1882,18 @@ def create_app(
         sort: str | None = None,
         page: int = 0,
         wish: str | None = None,
+        mode: str | None = None,
     ) -> HTMLResponse:
         current_user = str(request.session.get("user") or "")
+        mode_raw = (mode or "").strip().lower()
+        search_mode = "ai" if (wish is not None or mode_raw == "ai") else "catalog"
+        wish_text = _clean_wish(wish if wish is not None else (q if search_mode == "ai" else None))
+        if search_mode == "ai":
+            q = None
         query = " ".join((q or "").split())
         category_id = (category or "").strip()
-        wish_text = _clean_wish(wish)
         recs_url = "/recommendations" + (
-            "?" + urlencode({"wish": wish_text}) if wish is not None else ""
+            "?" + urlencode({"wish": wish_text}) if search_mode == "ai" else ""
         )
         sort_keys = {key for key, _, _ in DISCOVER_BROWSE_SORTS}
         sort_key = sort if sort in sort_keys else "best"
@@ -1871,6 +1909,10 @@ def create_app(
             default_languages = _preferred_language_text(conn, current_user, active)
             abs_index = db.load_abs_index(conn)
             abs_link_base = active.abs_link_base_url
+            local_titles = [
+                _title_view(row, current_user, abs_link_base, lang, abs_index=abs_index)
+                for row in db.list_titles(conn, owner=current_user)
+            ]
         finally:
             conn.close()
         next_path = "/discover"
@@ -1906,6 +1948,7 @@ def create_app(
                 "new_titles": [],
                 "top_rated": [],
                 "wish": wish_text,
+                "search_mode": search_mode,
                 "recs_url": recs_url,
                 "show_recs": not (query or category_id),
             }
@@ -1924,6 +1967,7 @@ def create_app(
                 lang,
                 abs_index=abs_index,
                 abs_link_base=abs_link_base,
+                local_views=local_titles,
             )
             context["results"] = results
             context["title_count"] = sum(1 for item in results if item["kind"] == "title")

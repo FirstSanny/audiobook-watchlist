@@ -2114,3 +2114,77 @@ a.history-row-link:focus-visible .history-title {
 .reco-rails .discover-section {
   margin-top: 1.4rem;
 }
+
+
+/* Discover: unified search card with catalogue / AI switch */
+
+.search-combined {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 0.9rem 1rem 1rem;
+  margin-bottom: 1.25rem;
+}
+
+.search-combined .search-page-form {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  margin-bottom: 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bg-soft);
+}
+
+.seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.32rem 0.85rem;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.86rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.seg-btn[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.seg-btn svg {
+  width: 15px;
+  height: 15px;
+}
+
+.search-combined .search-page-form label,
+.search-combined .search-page-form label:nth-child(2) {
+  flex: 1 1 320px;
+}
+
+.search-combined .hint {
+  margin: 0.55rem 0 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+  min-height: 1.2em;
+}
+
+.search-combined .example-chips {
+  margin: 0.7rem 0 0;
+  align-items: center;
+}
+
+.search-combined .example-chips[hidden] {
+  display: none;
+}

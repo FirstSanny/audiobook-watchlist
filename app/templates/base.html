@@ -23,11 +23,13 @@
         <img class="brand-mark" src="/static/icons/icon-192.png" alt="" width="36" height="36">
       </a>
 
-      <form class="search-form search-inline" method="get" action="/search" role="search">
+      {% if request.url.path != '/discover' %}
+      <form class="search-form search-inline" method="get" action="/discover" role="search">
         <label class="visually-hidden" for="header-search">{{ t('Search titles') }}</label>
         <input id="header-search" type="search" name="q" value="{{ q|default('') }}" placeholder="{{ t('Search titles') }}" autocomplete="off" spellcheck="false">
         <button type="submit" class="button secondary">{{ t('Search') }}</button>
       </form>
+      {% endif %}
 
       {% if user %}
       <div class="header-account">
@@ -42,18 +44,20 @@
       {% endif %}
 
       <div class="header-tools">
+        {% if request.url.path != '/discover' %}
         <details class="menu search-menu">
           <summary class="icon-button" aria-label="{{ t('Search') }}" title="{{ t('Search') }}">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><line x1="16.5" y1="16.5" x2="21" y2="21"></line></svg>
           </summary>
           <div class="menu-panel search-panel">
-            <form class="search-form" method="get" action="/search" role="search">
+            <form class="search-form" method="get" action="/discover" role="search">
               <label class="visually-hidden" for="header-search-mobile">{{ t('Search titles') }}</label>
               <input id="header-search-mobile" type="search" name="q" value="{{ q|default('') }}" placeholder="{{ t('Search titles') }}" autocomplete="off" spellcheck="false">
               <button type="submit" class="button primary">{{ t('Search') }}</button>
             </form>
           </div>
         </details>
+        {% endif %}
         {% if user %}
         <details class="menu account-menu">
           <summary class="icon-button" aria-label="{{ t('Menu') }}" title="{{ t('Menu') }}">

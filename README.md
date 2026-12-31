@@ -60,7 +60,12 @@ It does not download anything. It reports new titles and tracks the path from
   released catalogue titles (covers, title, author, release date), and falls
   back gracefully with a note when the catalogue is unreachable.
 - Offers a **Discover** search across the live Audible catalogue: matching titles
-  plus clickable author, narrator and series entities with follow buttons.
+  plus clickable author, narrator and series entities with follow buttons, and
+  local watchlist titles the catalogue search did not return. One search card
+  holds both modes behind a segmented switch — **Catalogue** (instant keyword
+  search) and **AI recommendation** (free-text wish, answered by the LLM) — and
+  the header search now submits to Discover too (and is hidden on `/discover`,
+  where that card already provides the field).
 - Discover can also be browsed without a search: top-level category tiles from
   the Audible category tree, category pages with subcategory chips, sorting
   (bestsellers, new releases, top rated) and paging, plus cover shelves for
@@ -147,9 +152,8 @@ The UI is a PWA and can be installed from the browser ("Add to home screen" /
   <author>" (catalogue titles by the most-listened author) and "More <genre>"
   (top-rated titles in the Audible category matching the top genre), skipping
   titles already in Audiobookshelf, on the watchlist or already listened. With
-  `?wish=<text>` (the panel form submits `GET /discover?wish=…`, which renders
-  the landing page and loads the fragment with the wish) and a configured LLM the
-  panel calls the model twice: first to plan the search (category ids from the
+  a wish (AI mode of the search switch: `GET /discover?q=<text>&mode=ai`, or the
+  `?wish=` deep link) and a configured LLM the panel calls the model twice: first to plan the search (category ids from the
   Audible category tree, keywords, authors), then with up to 40 real catalogue
   candidates to pick at most 8 titles with a one-sentence reason, shown as cards
   with the reason. An empty wish asks the model to recommend from the listening
@@ -164,10 +168,22 @@ The UI is a PWA and can be installed from the browser ("Add to home screen" /
   the existing `/history/cover/<itemId>` proxy. Catalogue picks and history
   shelves skip titles that the shelf already shows (same normalized title and
   author), so a book the listener owns never appears twice.
+- `GET /discover` shows the search card **first** (under the recommendation
+  panel): a segmented switch between **Catalogue** and **AI recommendation**, one
+  text field, one button, a mode hint and the example chips (catalogue only).
+  The switch is plain HTML — a hidden `mode` field plus `GET /discover?q=…` — and
+  `app/static/discover-search.js` only swaps label, placeholder, button, hint and
+  chips and remembers the last mode in `localStorage`. `mode=ai` makes the server
+  treat `q` as a wish (wish text up to 500 chars), `mode=catalog` (default) as a
+  catalogue query; a wish never triggers a catalogue search. The old separate
+  "Audible catalogue search" form and the "What do you want to listen to next?"
+  box are gone.
 - `GET /discover?q=` searches the live Audible catalogue (titles, authors,
   narrators, series). Results show a title grid and entity chips for authors,
   narrators and series linking to their pages, each with a small follow/unfollow
-  control. An empty query makes no catalogue request.
+  control. Watchlist titles the catalogue search did not return are appended to
+  the results (same matching as `/search`), so the catalogue can no longer hide a
+  tracked title. An empty query makes no catalogue request.
 - `GET /authors/{name}`, `GET /narrators/{name}` and `GET /series/{asin}?name=`
   merge local tracked titles with live catalogue results (local rows win by ASIN;
   series ordered numerically by sequence, with the series name taken from the
@@ -188,7 +204,9 @@ The UI is a PWA and can be installed from the browser ("Add to home screen" /
 - `GET /search?q=&sort=` searches your titles (title, subtitle, authors, series,
   ASIN, publisher; sortable by newest, oldest, title or author) and also asks the
   live Audible catalogue for matches, shown as a second "From the Audible
-  catalogue" grid.
+  catalogue" grid. Since the header search was pointed at `/discover` (0.17.0)
+  this page is no longer linked from the UI, only reachable by URL; Discover's
+  `?q=` search covers the same catalogue titles plus local watchlist matches.
 - `GET /search/suggest?q=` backs the typeahead in every search box from three
   characters on: it returns titles, authors, narrators and series (JSON; local
   matches first, then catalogue hits) that link to their pages.

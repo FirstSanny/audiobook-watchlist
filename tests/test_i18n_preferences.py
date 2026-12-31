@@ -186,8 +186,10 @@ def test_english_is_the_default_ui_language(settings: Settings) -> None:
         assert "New on Audible" in home.text
         assert "Entdecken" not in home.text
         discover = client.get("/discover")
-        assert "What do you want to listen to next?" in discover.text
-        assert "Was möchtest du als Nächstes hören?" not in discover.text
+        assert "Search mode" in discover.text
+        assert "AI recommendation" in discover.text
+        assert "Suchmodus" not in discover.text
+        assert "KI-Empfehlung" not in discover.text
 
 
 def test_german_preference_translates_navigation_headings_and_server_texts(
@@ -209,7 +211,8 @@ def test_german_preference_translates_navigation_headings_and_server_texts(
         assert ">Abmelden</button>" in home.text
 
         discover = client.get("/discover")
-        assert "Was möchtest du als Nächstes hören?" in discover.text
+        assert "Suchmodus" in discover.text
+        assert "KI-Empfehlung" in discover.text
         assert "Audible-Katalog durchsuchen" in discover.text
 
         search = client.get("/search")
