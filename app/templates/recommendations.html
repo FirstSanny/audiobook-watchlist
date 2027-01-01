@@ -1,5 +1,4 @@
 <section class="panel reco-panel" aria-labelledby="reco-heading">
-  {% set ignore_control = false %}
   <h2 id="reco-heading">{{ t('Recommendations') }}</h2>
   {% if not llm_configured %}
   <p class="muted reco-hint">{{ t('Wish-based recommendations need an LLM connection.') }}{% if is_admin %} <a href="/settings#llm">{{ t('Connect one in Settings') }}</a>.{% endif %}</p>
@@ -36,7 +35,6 @@
     </div>
     <div class="card-rail">
       {% for item in reco_library %}
-      {% set ignore_control = true %}
       {% include "_library_card.html" %}
       {% endfor %}
     </div>
@@ -52,7 +50,6 @@
       </div>
       <div class="card-rail">
         {% for title in rail.titles %}
-        {% set ignore_control = true %}
         {% include "_card.html" %}
         {% endfor %}
       </div>

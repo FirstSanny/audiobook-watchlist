@@ -868,12 +868,13 @@ def test_recs_fragment_lists_unheard_library_titles(settings: Settings) -> None:
     assert "item-heard" not in shelf
     assert "item-pod" not in shelf
     assert 'src="/history/cover/item-next"' in shelf
-    assert 'href="https://books.example.com/item/item-next"' in shelf
+    assert 'href="/titles/B0LIB00002"' in shelf
+    assert "https://books.example.com/item/" not in shelf
     assert "Anna Example" in shelf
     assert fake_abs.item_calls == ["lib-1"]
 
 
-def test_recs_fragment_library_shelf_uses_catalogue_link_without_public_url(
+def test_recs_fragment_library_shelf_links_to_detail_page_without_public_url(
     settings: Settings,
 ) -> None:
     active = settings.model_copy(
@@ -884,8 +885,9 @@ def test_recs_fragment_library_shelf_uses_catalogue_link_without_public_url(
     with history_client(active, abs_fake=fake_abs) as client:
         fragment = client.get("/recommendations")
     shelf = fragment.text.split("not listened yet", 1)[1]
-    # Without ABS_PUBLIC_URL the ABS_BASE_URL fallback is used, like everywhere else.
-    assert 'href="http://abs.example.com/item/item-plain"' in shelf
+    # Covers always open the title detail page first; Audiobookshelf is linked there.
+    assert 'href="/titles/B0LIB00009"' in shelf
+    assert "http://abs.example.com/item/item-plain" not in shelf
 
 
 def test_recs_fragment_survives_library_failure(settings: Settings) -> None:
@@ -1693,11 +1695,12 @@ def test_recs_fragment_hides_ignored_title_and_whole_series(settings: Settings) 
     assert "Band 1" in base
     assert "Band 2" in base
     assert "Freies Buch" in base
-    assert 'action="/ignored/add"' in base
-    assert 'action="/ignored/authors/add"' in base
-    assert 'action="/ignored/series/add"' in base
-    assert 'value="already_read"' in base
-    assert 'value="disliked"' in base
+    assert 'action="/ignored/add"' not in base
+    assert 'action="/ignored/authors/add"' not in base
+    assert 'action="/ignored/series/add"' not in base
+    assert 'class="ignore-menu"' not in base
+    assert 'value="already_read"' not in base
+    assert 'value="disliked"' not in base
 
     add_ignored(
         settings,
@@ -1866,3 +1869,33 @@ def test_recs_fragment_hides_ignored_author_from_rails_and_llm(settings: Setting
     assert "guter Tipp" in fragment.text
     assert "ignorierter Autor" not in fragment.text
     assert "B0AUTH0001" not in user_prompt(llm.calls[1])
+
+
+def test_title_detail_page_carries_the_ignore_options_only(settings: Settings) -> None:
+    db.init_db(settings.database_path)
+    watch_id = make_watch(settings, kind="author", name="Zogarth", asin=None)
+    make_title(
+        settings,
+        "B0TEST0001",
+        watch_id=watch_id,
+        title="Primal Hunter 1",
+        authors=("Zogarth",),
+        series_name="Primal Hunter",
+        series_asin="B0F7587KQG",
+        sequence="1",
+    )
+    with client_for(settings, user="alice", csrf="tok") as client:
+        detail = client.get("/titles/B0TEST0001")
+        home = client.get("/")
+    assert detail.status_code == 200
+    assert 'action="/ignored/add"' in detail.text
+    assert 'value="already_read"' in detail.text
+    assert 'value="disliked"' in detail.text
+    assert 'action="/ignored/authors/add"' in detail.text
+    assert 'value="Zogarth"' in detail.text
+    assert 'action="/ignored/series/add"' in detail.text
+    assert 'value="Primal Hunter"' in detail.text
+    assert 'href="/preferences?tab=ignore"' in detail.text
+    assert 'action="/ignored/add"' not in home.text
+    assert 'action="/ignored/authors/add"' not in home.text
+    assert 'action="/ignored/series/add"' not in home.text

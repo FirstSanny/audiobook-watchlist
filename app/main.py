@@ -672,7 +672,7 @@ def _abs_item_view(
         "has_cover": item.has_cover,
         "cover_url": f"/history/cover/{item.item_id}" if item.has_cover else "",
         "abs_url": abs_url,
-        "url": abs_url or (f"/titles/{item.asin}" if item.asin else ""),
+        "url": f"/titles/{item.asin}" if item.asin else abs_url,
         "ignore_meta": _ignore_meta(item.asin, item.title, item.authors, item.series_name, ""),
         "ignore_author": list(item.authors)[0] if item.authors else "",
         "ignore_series_name": item.series_name or "",

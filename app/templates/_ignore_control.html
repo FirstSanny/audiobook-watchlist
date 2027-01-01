@@ -1,42 +1,40 @@
-<details class="ignore-menu">
-  <summary class="ignore-summary" title="{{ t('Hide from recommendations') }}" aria-label="{{ t('Hide from recommendations') }}">
-    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-  </summary>
-  <div class="ignore-menu-panel">
-    <p class="ignore-menu-title">{{ t('Hide from recommendations') }}</p>
-    <form method="post" action="/ignored/add" class="ignore-form">
+<section class="ignore-detail" aria-labelledby="ignore-detail-heading">
+  <h2 id="ignore-detail-heading">{{ t('Hide from recommendations') }}</h2>
+  <p class="hint">{{ t('Titles, authors and series here are hidden from your recommendations.') }} <a href="/preferences?tab=ignore">{{ t('Edit ignore list') }}</a></p>
+  <div class="ignore-detail-actions">
+    <form method="post" action="/ignored/add" class="inline-form">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <input type="hidden" name="next" value="{{ ignore_next if ignore_next is defined else current_url }}">
       <input type="hidden" name="asin" value="{{ ignore_asin }}">
       <input type="hidden" name="meta" value="{{ ignore_meta }}">
       <input type="hidden" name="reason" value="already_read">
-      <button type="submit" class="ignore-choice">{{ t('Already read/listened') }}</button>
+      <button type="submit" class="button secondary small">{{ t('Already read/listened') }}</button>
     </form>
-    <form method="post" action="/ignored/add" class="ignore-form">
+    <form method="post" action="/ignored/add" class="inline-form">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <input type="hidden" name="next" value="{{ ignore_next if ignore_next is defined else current_url }}">
       <input type="hidden" name="asin" value="{{ ignore_asin }}">
       <input type="hidden" name="meta" value="{{ ignore_meta }}">
       <input type="hidden" name="reason" value="disliked">
-      <button type="submit" class="ignore-choice ignore-choice-dislike">{{ t("Didn't like it") }}</button>
+      <button type="submit" class="button secondary small">{{ t("Didn't like it") }}</button>
     </form>
     {% if ignore_author %}
-    <form method="post" action="/ignored/authors/add" class="ignore-form">
+    <form method="post" action="/ignored/authors/add" class="inline-form">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <input type="hidden" name="next" value="{{ ignore_next if ignore_next is defined else current_url }}">
       <input type="hidden" name="name" value="{{ ignore_author }}">
-      <button type="submit" class="ignore-choice">{{ t('Ignore author') }}: {{ ignore_author }}</button>
+      <button type="submit" class="button secondary small">{{ t('Ignore author') }}: {{ ignore_author }}</button>
     </form>
     {% endif %}
     {% if ignore_series_name %}
-    <form method="post" action="/ignored/series/add" class="ignore-form">
+    <form method="post" action="/ignored/series/add" class="inline-form">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <input type="hidden" name="next" value="{{ ignore_next if ignore_next is defined else current_url }}">
       <input type="hidden" name="name" value="{{ ignore_series_name }}">
       <input type="hidden" name="asin" value="{{ ignore_series_asin|default('') }}">
-      <button type="submit" class="ignore-choice">{{ t('Ignore series') }}: {{ ignore_series_name }}</button>
+      <button type="submit" class="button secondary small">{{ t('Ignore series') }}: {{ ignore_series_name }}</button>
     </form>
     {% endif %}
-    <p class="ignore-menu-note">{{ t("Didn't like it also ignores the series.") }}</p>
   </div>
-</details>
+  <p class="hint">{{ t("Didn't like it also ignores the series.") }}</p>
+</section>

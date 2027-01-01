@@ -1466,6 +1466,14 @@ def test_catalogue_only_title_detail_and_unknown_asin_404(settings: Settings) ->
         assert "status-panel" not in page.text
         assert 'action="/titles/B0CAT00001/track"' in page.text
         assert "Add to watchlist" in page.text
+        assert 'action="/ignored/add"' in page.text
+        assert 'value="already_read"' in page.text
+        assert 'value="disliked"' in page.text
+        assert 'action="/ignored/authors/add"' in page.text
+        assert 'value="Zogarth"' in page.text
+        assert 'action="/ignored/series/add"' in page.text
+        assert 'value="Primal Hunter"' in page.text
+        assert 'href="/preferences?tab=ignore"' in page.text
 
         missing = client.get("/titles/B0CAT99999")
         assert missing.status_code == 404

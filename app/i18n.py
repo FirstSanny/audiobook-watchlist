@@ -498,6 +498,7 @@ TRANSLATIONS: dict[str, str] = {
     # Ignore list
     "Ignore list": "Ignorierliste",
     "Hide from recommendations": "Aus Empfehlungen ausblenden",
+    "Edit ignore list": "Ignorierliste bearbeiten",
     "Titles here are hidden from your recommendations.": (
         "Titel hier werden in deinen Empfehlungen ausgeblendet."
     ),

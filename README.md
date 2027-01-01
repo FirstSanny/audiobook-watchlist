@@ -71,12 +71,14 @@ It does not download anything. It reports new titles and tracks the path from
   **Ignore list**, `?tab=ignore`; old `/ignored` URL redirects there): search the catalogue or your watchlist,
   tick one or more titles and choose why — **Already read/listened** (hides only
   that title from the recommendation panel) or **Didn't like it** (also ignores
-  the whole series). Authors and series can be ignored directly: on their author
-  and series pages, from the ignore menu on recommendation cards, or as
-  one-click chips in the ignore search results. Recommendations, history shelves
-  and the Audiobookshelf shelf skip ignored titles, authors and series; the
-  Ignore list tab in Settings shows all three groups and lets you remove entries
-  again.
+  the  whole series). Authors and series can be ignored directly: on the title
+  detail page (title, author and series buttons), on their author and series
+  pages, or as one-click chips in the ignore search results. Recommendations,
+  history shelves and the Audiobookshelf shelf skip ignored titles, authors and
+  series; the Ignore list tab in Settings shows all three groups and lets you
+  remove entries again. Cover grids have no ignore controls; every cover opens
+  the title detail page first (also on Discover and in the Audiobookshelf shelf),
+  where Audiobookshelf is linked separately.
 - Discover can also be browsed without a search: top-level category tiles from
   the Audible category tree, category pages with subcategory chips, sorting
   (bestsellers, new releases, top rated) and paging, plus cover shelves for
@@ -176,8 +178,8 @@ The UI is a PWA and can be installed from the browser ("Add to home screen" /
   from the configured Audiobookshelf library that have no listening session for
   this user. Series the listener is already into come first, then the most
   recently added titles; the heading shows how many unlistened titles the
-  library holds. Library items live in a five-minute cache, cards link to the
-  Audiobookshelf item (`ABS_PUBLIC_URL`, falling back to `ABS_BASE_URL`) and use
+  library holds. Library items live in a five-minute cache, covers link to the
+  title detail page (`/titles/<asin>`) like everywhere else, and use
   the existing `/history/cover/<itemId>` proxy. Catalogue picks and history
   shelves skip titles that the shelf already shows (same normalized title and
   author), so a book the listener owns never appears twice.
@@ -225,8 +227,9 @@ The UI is a PWA and can be installed from the browser ("Add to home screen" /
   recommendation panel, including the LLM picks and the unlistened
   Audiobookshelf shelf; tables `ignored_titles`, `ignored_series` (optional
   `series_asin`) and `ignored_authors` are per user. Author and series pages
-  carry an ignore/undo button, recommendation cards have an ignore menu for
-  title/author/series. `GET /ignored` redirects to `/preferences?tab=ignore`;
+  carry an ignore/undo button, the title detail page has the ignore options
+  (title, author, series) and links to `/preferences?tab=ignore`; cover grids
+  carry no ignore controls. `GET /ignored` redirects to `/preferences?tab=ignore`;
   `POST /ignored/add`, `/ignored/remove`, `/ignored/authors/add|remove` and
   `/ignored/series/add|remove` back the forms.
 - `GET /search?q=&sort=` searches your titles (title, subtitle, authors, series,
