@@ -2606,7 +2606,7 @@ a.ignore-item-title:hover {
 }
 
 .ignore-settings {
-  margin-top: 2rem;
+  margin-top: 0;
 }
 
 .ignore-settings h3 {

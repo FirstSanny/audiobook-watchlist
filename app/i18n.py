@@ -17,7 +17,11 @@ TRANSLATIONS: dict[str, str] = {
     "Search titles": "Titel suchen",
     "Search": "Suche",
     "Settings": "Einstellungen",
-    "Preferences": "Präferenzen",
+    "Admin settings": "Admin-Einstellungen",
+    "Settings tabs": "Einstellungsbereiche",
+    "Language settings": "Spracheinstellungen",
+    "Save settings": "Einstellungen speichern",
+    "Preferences": "Einstellungen",
     "Log out": "Abmelden",
     "Menu": "Menü",
     "Main navigation": "Hauptnavigation",
@@ -365,7 +369,7 @@ TRANSLATIONS: dict[str, str] = {
     "Polish": "Polnisch",
     "Swedish": "Schwedisch",
     "Japanese": "Japanisch",
-    "Save preferences": "Präferenzen speichern",
+    "Save preferences": "Einstellungen speichern",
     # Flash messages
     "Watch added.": "Überwachung hinzugefügt.",
     "Watch updated.": "Überwachung aktualisiert.",
@@ -392,7 +396,7 @@ TRANSLATIONS: dict[str, str] = {
     "At least one admin is required.": "Mindestens ein Admin ist erforderlich.",
     "User not found.": "Benutzer nicht gefunden.",
     "Choose admin or user.": "Wähle Admin oder Benutzer.",
-    "Preferences saved.": "Präferenzen gespeichert.",
+    "Preferences saved.": "Einstellungen gespeichert.",
     "Already reserved by {user}.": "Bereits von {user} reserviert.",
     "Title cannot be reserved (state: {state}).": (
         "Titel kann nicht reserviert werden (Status: {state})."

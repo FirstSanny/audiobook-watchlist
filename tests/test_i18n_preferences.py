@@ -156,12 +156,12 @@ def test_preferences_roundtrip_saves_language_and_sorted_audiobook_languages(
             follow_redirects=False,
         )
         assert response.status_code == 303
-        assert response.headers["location"] == "/preferences"
+        assert response.headers["location"] == "/preferences?tab=language"
 
         saved = client.get("/preferences")
         assert saved.status_code == 200
         assert '<html lang="de">' in saved.text
-        assert "Präferenzen gespeichert." in saved.text
+        assert "Einstellungen gespeichert." in saved.text
         assert "App-Sprache" in saved.text
         assert "Hörbuchsprachen" in saved.text
         assert 'value="english" checked' in saved.text
@@ -230,7 +230,9 @@ def test_german_preference_translates_navigation_headings_and_server_texts(
         assert "Noch keine Überwachungen" in watched.text
 
         settings_page = client.get("/preferences")
-        assert "Präferenzen" in settings_page.text
+        assert "Einstellungen" in settings_page.text
+        assert "Spracheinstellungen" in settings_page.text
+        assert "Ignorierliste" in settings_page.text
         assert "Wähle die App-Sprache" in settings_page.text
 
 
@@ -380,8 +382,37 @@ def test_preferences_are_available_to_non_admins_but_settings_stays_admin_only(
         page = client.get("/preferences")
         assert page.status_code == 200
         assert 'href="/preferences"' in page.text
-        assert "Preferences" in page.text
+        assert "Settings" in page.text
+        assert "Language settings" in page.text
+        assert "Ignore list" in page.text
         assert client.get("/settings").status_code == 403
+
+
+def test_settings_page_splits_language_and_ignore_list_into_tabs(settings: Settings) -> None:
+    add_user(settings, "alice", "user", language="de", languages="german")
+
+    with client_for(settings, user="alice", csrf="tok") as client:
+        language_tab = client.get("/preferences")
+        assert language_tab.status_code == 200
+        assert "Spracheinstellungen" in language_tab.text
+        assert "Ignorierliste" in language_tab.text
+        assert 'href="/preferences?tab=language"' in language_tab.text
+        assert 'href="/preferences?tab=ignore"' in language_tab.text
+        assert 'name="language"' in language_tab.text
+        assert "Ignorierte Titel" not in language_tab.text
+        assert 'class="sort-tab active" href="/preferences?tab=language"' in language_tab.text
+
+        ignore_tab = client.get("/preferences", params={"tab": "ignore"})
+        assert ignore_tab.status_code == 200
+        assert "Ignorierte Titel" in ignore_tab.text
+        assert "Ignorierte Autoren" in ignore_tab.text
+        assert "Ignorierte Serien" in ignore_tab.text
+        assert 'name="language"' not in ignore_tab.text
+        assert 'class="sort-tab active" href="/preferences?tab=ignore"' in ignore_tab.text
+
+        search = client.get("/preferences", params={"q": "Primal"})
+        assert "Ignorierte Titel" in search.text
+        assert 'name="language"' not in search.text
 
 
 @pytest.mark.parametrize("languages", ["<script>", "english,<bad>", ""])

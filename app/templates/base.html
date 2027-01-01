@@ -32,8 +32,8 @@
       {% if user %}
       <div class="header-account">
         <span class="user-name">{{ user }}</span>
-        <a class="header-link" href="/preferences"{% if request.url.path == '/preferences' %} aria-current="page"{% endif %}>{{ t('Preferences') }}</a>
-        {% if is_admin %}<a class="header-link" href="/settings"{% if request.url.path == '/settings' %} aria-current="page"{% endif %}>{{ t('Settings') }}</a>{% endif %}
+        <a class="header-link" href="/preferences"{% if request.url.path == '/preferences' %} aria-current="page"{% endif %}>{{ t('Settings') }}</a>
+        {% if is_admin %}<a class="header-link" href="/settings"{% if request.url.path == '/settings' %} aria-current="page"{% endif %}>{{ t('Admin settings') }}</a>{% endif %}
         <form method="post" action="/auth/logout">
           <input type="hidden" name="csrf" value="{{ csrf }}">
           <button type="submit" class="link-button">{{ t('Log out') }}</button>
@@ -61,8 +61,8 @@
           </summary>
           <div class="menu-panel account-panel">
             <p class="menu-user">{{ user }}</p>
-            <a class="menu-item" href="/preferences"{% if request.url.path == '/preferences' %} aria-current="page"{% endif %}>{{ t('Preferences') }}</a>
-            {% if is_admin %}<a class="menu-item" href="/settings"{% if request.url.path == '/settings' %} aria-current="page"{% endif %}>{{ t('Settings') }}</a>{% endif %}
+            <a class="menu-item" href="/preferences"{% if request.url.path == '/preferences' %} aria-current="page"{% endif %}>{{ t('Settings') }}</a>
+            {% if is_admin %}<a class="menu-item" href="/settings"{% if request.url.path == '/settings' %} aria-current="page"{% endif %}>{{ t('Admin settings') }}</a>{% endif %}
             <form method="post" action="/auth/logout">
               <input type="hidden" name="csrf" value="{{ csrf }}">
               <button type="submit" class="menu-item menu-button">{{ t('Log out') }}</button>

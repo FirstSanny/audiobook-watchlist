@@ -67,15 +67,15 @@ It does not download anything. It reports new titles and tracks the path from
   the header search looks the same on every page and submits to Discover; on
   `/discover` itself it jumps to the search card on the page (the mobile search
   icon scrolls there and focuses the field) instead of opening a second field.
-- Keeps an **Ignore list** in each user's **Preferences** (`/preferences#ignore`,
-  old `/ignored` URL redirects there): search the catalogue or your watchlist,
+- Keeps an **Ignore list** in each user's **Settings** (`/preferences`, tab
+  **Ignore list**, `?tab=ignore`; old `/ignored` URL redirects there): search the catalogue or your watchlist,
   tick one or more titles and choose why — **Already read/listened** (hides only
   that title from the recommendation panel) or **Didn't like it** (also ignores
   the whole series). Authors and series can be ignored directly: on their author
   and series pages, from the ignore menu on recommendation cards, or as
   one-click chips in the ignore search results. Recommendations, history shelves
   and the Audiobookshelf shelf skip ignored titles, authors and series; the
-  ignore list in Preferences shows all three groups and lets you remove entries
+  Ignore list tab in Settings shows all three groups and lets you remove entries
   again.
 - Discover can also be browsed without a search: top-level category tiles from
   the Audible category tree, category pages with subcategory chips, sorting
@@ -214,17 +214,19 @@ The UI is a PWA and can be installed from the browser ("Add to home screen" /
   twice and flashes "Already following.".
 - `GET /lists` groups titles into the shelves Reserved, Bought, Available in
   Audiobookshelf and Ignored.
-- **Preferences** (`/preferences`) holds the per-user ignore list
-  (`#ignore`): search titles from the Audible catalogue and your watchlist, tick
-  titles and pick a reason (**Already read/listened** or **Didn't like it**), or
-  ignore authors and series directly from the search-result chips; the page
-  lists ignored titles, ignored authors and ignored series with remove buttons.
-  Titles (and, for "Didn't like it", whole series) plus ignored authors are
-  hidden from the recommendation panel, including the LLM picks and the
-  unlistened Audiobookshelf shelf; tables `ignored_titles`, `ignored_series`
-  (optional `series_asin`) and `ignored_authors` are per user. Author and series
-  pages carry an ignore/undo button, recommendation cards have an ignore menu
-  for title/author/series. `GET /ignored` redirects to `/preferences#ignore`;
+- **Settings** (`/preferences`) has two tabs: **Language settings**
+  (`?tab=language`, the default) for app and audiobook languages and **Ignore
+  list** (`?tab=ignore`) for the per-user ignore list: search titles from the
+  Audible catalogue and your watchlist, tick titles and pick a reason
+  (**Already read/listened** or **Didn't like it**), or ignore authors and
+  series directly from the search-result chips; the tab lists ignored titles,
+  ignored authors and ignored series with remove buttons. Titles (and, for
+  "Didn't like it", whole series) plus ignored authors are hidden from the
+  recommendation panel, including the LLM picks and the unlistened
+  Audiobookshelf shelf; tables `ignored_titles`, `ignored_series` (optional
+  `series_asin`) and `ignored_authors` are per user. Author and series pages
+  carry an ignore/undo button, recommendation cards have an ignore menu for
+  title/author/series. `GET /ignored` redirects to `/preferences?tab=ignore`;
   `POST /ignored/add`, `/ignored/remove`, `/ignored/authors/add|remove` and
   `/ignored/series/add|remove` back the forms.
 - `GET /search?q=&sort=` searches your titles (title, subtitle, authors, series,
@@ -249,7 +251,7 @@ unless their username is listed in `ADMIN_USERS` (comma-separated,
 case-insensitive) at first login; existing rows keep their role when they log in
 again. Roles are stored in the `users` table and can be changed on `/settings`.
 
-Only admins see the **Settings** navigation link and can open `/settings`;
+Only admins see the **Admin settings** link and can open `/settings`;
 other users get `403`. The page manages:
 
 - Users and roles (the last admin cannot be demoted).
@@ -270,10 +272,12 @@ page; leaving them blank keeps the stored value, and a **clear stored key**
 checkbox removes it. Values are validated with the same `Settings` model used
 for environment configuration.
 
-## Languages and preferences
+## Languages and settings
 
 The UI is English by default. Every signed-in user can open `/preferences`
-(linked from the account menu next to **Settings**) and choose:
+(**Settings**, linked from the account menu next to **Admin settings** for
+admins) and has two tabs: **Language settings** and **Ignore list**. Language
+settings let them choose:
 
 - the app language: **English** or **Deutsch**. It is stored per user in
   `users.language` and applied to every page, server-generated label, flash

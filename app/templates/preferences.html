@@ -1,11 +1,17 @@
 {% extends "base.html" %}
-{% block title %}{{ t('Preferences') }} · Audiobook Watchlist{% endblock %}
+{% block title %}{{ t('Settings') }} · Audiobook Watchlist{% endblock %}
 {% block content %}
 <div class="page-head">
-  <h1>{{ t('Preferences') }}</h1>
+  <h1>{{ t('Settings') }}</h1>
   <p class="lede">{{ t('Choose the app language and the audiobook languages you prefer.') }}</p>
 </div>
 
+<nav class="sort-tabs settings-tabs" aria-label="{{ t('Settings tabs') }}">
+  <a class="sort-tab{% if active_tab == 'language' %} active{% endif %}" href="/preferences?tab=language"{% if active_tab == 'language' %} aria-current="page"{% endif %}>{{ t('Language settings') }}</a>
+  <a class="sort-tab{% if active_tab == 'ignore' %} active{% endif %}" href="/preferences?tab=ignore"{% if active_tab == 'ignore' %} aria-current="page"{% endif %}>{{ t('Ignore list') }}</a>
+</nav>
+
+{% if active_tab == 'language' %}
 <form method="post" action="/preferences" class="settings-form">
   <input type="hidden" name="csrf" value="{{ csrf }}">
 
@@ -29,9 +35,10 @@
   </section>
 
   <div class="actions">
-    <button type="submit" class="button">{{ t('Save preferences') }}</button>
+    <button type="submit" class="button">{{ t('Save settings') }}</button>
   </div>
 </form>
-
+{% else %}
 {% include "_ignore_list.html" %}
+{% endif %}
 {% endblock %}

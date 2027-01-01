@@ -1455,8 +1455,8 @@ def test_ignore_list_page_searches_adds_and_removes_titles(settings: Settings) -
     ) as client:
         redirect = client.get("/ignored", follow_redirects=False)
         assert redirect.status_code == 303
-        assert redirect.headers["location"] == "/preferences#ignore"
-        page = client.get("/preferences")
+        assert redirect.headers["location"] == "/preferences?tab=ignore"
+        page = client.get("/preferences", params={"tab": "ignore"})
         assert page.status_code == 200
         assert "Ignore list" in page.text
         assert "No ignored titles yet." in page.text
@@ -1481,7 +1481,7 @@ def test_ignore_list_page_searches_adds_and_removes_titles(settings: Settings) -
             "/ignored/add",
             data={
                 "csrf": "tok",
-                "next": "/preferences#ignore",
+                "next": "/preferences?tab=ignore",
                 "asin": ["B0PRIMAL01", "B0PRIMAL02"],
                 "meta": metas,
                 "reason": "disliked",
@@ -1501,13 +1501,13 @@ def test_ignore_list_page_searches_adds_and_removes_titles(settings: Settings) -
         with client_for(
             settings, user="bob", csrf="tok", audible_factory=lambda _settings: fake
         ) as bob:
-            bob_page = bob.get("/preferences")
+            bob_page = bob.get("/preferences", params={"tab": "ignore"})
         assert "No ignored titles yet." in bob_page.text
         assert "Primal Hunter 1" not in bob_page.text
 
         removed = client.post(
             "/ignored/remove",
-            data={"csrf": "tok", "next": "/preferences#ignore", "asin": "B0PRIMAL01"},
+            data={"csrf": "tok", "next": "/preferences?tab=ignore", "asin": "B0PRIMAL01"},
             follow_redirects=True,
         )
         assert "Removed from the ignore list." in removed.text
@@ -1516,7 +1516,7 @@ def test_ignore_list_page_searches_adds_and_removes_titles(settings: Settings) -
 
         series_removed = client.post(
             "/ignored/series/remove",
-            data={"csrf": "tok", "next": "/preferences#ignore", "series_key": "primal hunter"},
+            data={"csrf": "tok", "next": "/preferences?tab=ignore", "series_key": "primal hunter"},
             follow_redirects=True,
         )
         assert "Removed series from the ignore list." in series_removed.text
@@ -1531,7 +1531,7 @@ def test_preferences_ignore_list_edits_authors_and_series(settings: Settings) ->
     with client_for(settings, user="alice", csrf="tok") as client:
         author_added = client.post(
             "/ignored/authors/add",
-            data={"csrf": "tok", "next": "/preferences#ignore", "name": "Anna Example"},
+            data={"csrf": "tok", "next": "/preferences?tab=ignore", "name": "Anna Example"},
             follow_redirects=True,
         )
         assert author_added.status_code == 200
@@ -1544,7 +1544,7 @@ def test_preferences_ignore_list_edits_authors_and_series(settings: Settings) ->
             "/ignored/series/add",
             data={
                 "csrf": "tok",
-                "next": "/preferences#ignore",
+                "next": "/preferences?tab=ignore",
                 "name": "Drachenwacht",
                 "asin": "B0SER01XXX",
             },
@@ -1560,7 +1560,7 @@ def test_preferences_ignore_list_edits_authors_and_series(settings: Settings) ->
             "/ignored/authors/remove",
             data={
                 "csrf": "tok",
-                "next": "/preferences#ignore",
+                "next": "/preferences?tab=ignore",
                 "author_key": recommender.author_key("Anna Example"),
             },
             follow_redirects=True,
@@ -1570,7 +1570,7 @@ def test_preferences_ignore_list_edits_authors_and_series(settings: Settings) ->
 
         series_removed = client.post(
             "/ignored/series/remove",
-            data={"csrf": "tok", "next": "/preferences#ignore", "series_key": "drachenwacht"},
+            data={"csrf": "tok", "next": "/preferences?tab=ignore", "series_key": "drachenwacht"},
             follow_redirects=True,
         )
         assert "Removed series from the ignore list." in series_removed.text
@@ -1635,7 +1635,7 @@ def test_ignore_list_add_requires_reason_and_selection(settings: Settings) -> No
             "/ignored/add",
             data={
                 "csrf": "tok",
-                "next": "/preferences#ignore",
+                "next": "/preferences?tab=ignore",
                 "asin": "B0AAA00001",
                 "reason": "",
             },
@@ -1643,7 +1643,7 @@ def test_ignore_list_add_requires_reason_and_selection(settings: Settings) -> No
         )
         no_title = client.post(
             "/ignored/add",
-            data={"csrf": "tok", "next": "/preferences#ignore", "reason": "already_read"},
+            data={"csrf": "tok", "next": "/preferences?tab=ignore", "reason": "already_read"},
             follow_redirects=True,
         )
     assert "Choose a reason." in no_reason.text

@@ -2553,7 +2553,7 @@ def create_app(
     def ignored_page(q: str | None = None) -> RedirectResponse:
         """Old ignore page URL: the list now lives in Preferences."""
         query = " ".join((q or "").split())
-        target = "/preferences" + (f"?q={quote(query, safe='')}" if query else "") + "#ignore"
+        target = "/preferences?tab=ignore" + (f"&q={quote(query, safe='')}" if query else "")
         return RedirectResponse(target, status_code=303)
 
     @app.post("/ignored/add")
@@ -2561,7 +2561,7 @@ def create_app(
         form = await _read_form_values_and_csrf(request)
         username = str(request.session["user"])
         flat = {key: values[0] for key, values in form.items() if values}
-        next_url = _next_target(flat, "/preferences#ignore")
+        next_url = _next_target(flat, "/preferences?tab=ignore")
         reason = (flat.get("reason") or "").strip()
         if reason not in db.IGNORE_REASONS:
             _flash(request, "Choose a reason.", "warning")
@@ -2687,7 +2687,7 @@ def create_app(
             _flash(request, "Removed from the ignore list.")
         else:
             _flash(request, "Title was not on the ignore list.", "warning")
-        return _redirect_back(form, "/preferences#ignore")
+        return _redirect_back(form, "/preferences?tab=ignore")
 
     @app.post("/ignored/authors/add")
     async def add_ignored_author_route(request: Request) -> RedirectResponse:
@@ -2697,7 +2697,7 @@ def create_app(
         key = recommender.author_key(name)
         if not key:
             _flash(request, "Author name is missing.", "warning")
-            return _redirect_back(form, "/preferences#ignore")
+            return _redirect_back(form, "/preferences?tab=ignore")
         conn = db.connect(settings.database_path)
         try:
             db.add_ignored_author(
@@ -2710,7 +2710,7 @@ def create_app(
         finally:
             conn.close()
         _flash(request, "Added author to the ignore list.")
-        return _redirect_back(form, "/preferences#ignore")
+        return _redirect_back(form, "/preferences?tab=ignore")
 
     @app.post("/ignored/authors/remove")
     async def remove_ignored_author_route(request: Request) -> RedirectResponse:
@@ -2726,7 +2726,7 @@ def create_app(
             _flash(request, "Removed author from the ignore list.")
         else:
             _flash(request, "Author was not on the ignore list.", "warning")
-        return _redirect_back(form, "/preferences#ignore")
+        return _redirect_back(form, "/preferences?tab=ignore")
 
     @app.post("/ignored/series/add")
     async def add_ignored_series_route(request: Request) -> RedirectResponse:
@@ -2737,7 +2737,7 @@ def create_app(
         asin = str(form.get("asin") or "").strip().upper()
         if not key:
             _flash(request, "Series name is missing.", "warning")
-            return _redirect_back(form, "/preferences#ignore")
+            return _redirect_back(form, "/preferences?tab=ignore")
         conn = db.connect(settings.database_path)
         try:
             db.add_ignored_series(
@@ -2751,7 +2751,7 @@ def create_app(
         finally:
             conn.close()
         _flash(request, "Added series to the ignore list.")
-        return _redirect_back(form, "/preferences#ignore")
+        return _redirect_back(form, "/preferences?tab=ignore")
 
     @app.post("/ignored/series/remove")
     async def remove_ignored_series_route(request: Request) -> RedirectResponse:
@@ -2767,7 +2767,7 @@ def create_app(
             _flash(request, "Removed series from the ignore list.")
         else:
             _flash(request, "Series was not on the ignore list.", "warning")
-        return _redirect_back(form, "/preferences#ignore")
+        return _redirect_back(form, "/preferences?tab=ignore")
 
     @app.get("/settings", response_class=HTMLResponse)
     def settings_page(request: Request) -> HTMLResponse:
@@ -2801,8 +2801,13 @@ def create_app(
         return templates.TemplateResponse(request=request, name="settings.html", context=context)
 
     @app.get("/preferences", response_class=HTMLResponse)
-    def preferences_page(request: Request, q: str | None = None) -> HTMLResponse:
+    def preferences_page(
+        request: Request, q: str | None = None, tab: str | None = None
+    ) -> HTMLResponse:
         current_user = str(request.session.get("user") or "")
+        query = " ".join((q or "").split())
+        tab_raw = (tab or "").strip().lower()
+        active_tab = "ignore" if tab_raw == "ignore" or (not tab_raw and query) else "language"
         conn = db.connect(settings.database_path)
         try:
             active = db.effective_settings(conn, settings)
@@ -2834,17 +2839,19 @@ def create_app(
             )
         finally:
             conn.close()
-        context.update(
-            _ignore_overview(
-                request,
-                active,
-                current_user,
-                lang,
-                abs_index,
-                abs_link_base,
-                " ".join((q or "").split()),
+        context.update({"active_tab": active_tab, "q": query})
+        if active_tab == "ignore":
+            context.update(
+                _ignore_overview(
+                    request,
+                    active,
+                    current_user,
+                    lang,
+                    abs_index,
+                    abs_link_base,
+                    query,
+                )
             )
-        )
         return templates.TemplateResponse(request=request, name="preferences.html", context=context)
 
     @app.post("/preferences")
@@ -2859,11 +2866,11 @@ def create_app(
             language = language_raw or current_language(request, conn)
             if language not in SUPPORTED_LANGUAGES:
                 _flash(request, "Choose English or Deutsch.", "warning")
-                return RedirectResponse("/preferences", status_code=303)
+                return RedirectResponse("/preferences?tab=language", status_code=303)
             tokens, error = _parse_language_tokens(form.get("languages") or [])
             if tokens is None:
                 _flash(request, error, "warning")
-                return RedirectResponse("/preferences", status_code=303)
+                return RedirectResponse("/preferences?tab=language", status_code=303)
             db.set_user_preferences(
                 conn,
                 current_user,
@@ -2872,8 +2879,8 @@ def create_app(
             )
         finally:
             conn.close()
-        _flash(request, "Preferences saved.")
-        return RedirectResponse("/preferences", status_code=303)
+        _flash(request, "Settings saved.")
+        return RedirectResponse("/preferences?tab=language", status_code=303)
 
     @app.post("/settings/users/{username}/role")
     async def settings_user_role(request: Request, username: str) -> RedirectResponse:

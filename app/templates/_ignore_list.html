@@ -1,12 +1,10 @@
-<section class="ignore-settings" id="ignore" aria-labelledby="ignore-heading">
-  <div class="section-head">
-    <h2 id="ignore-heading">{{ t('Ignore list') }}</h2>
-    <p class="muted">{{ t('Titles, authors and series here are hidden from your recommendations.') }}</p>
-  </div>
+<section class="ignore-settings" id="ignore">
+  <p class="muted">{{ t('Titles, authors and series here are hidden from your recommendations.') }}</p>
 
   <div class="panel ignore-picker">
     <h3>{{ t('Add titles') }}</h3>
     <form method="get" action="/preferences" class="search-page-form ignore-search-form" role="search">
+      <input type="hidden" name="tab" value="ignore">
       <label for="ignore-q">{{ t('Search titles or authors') }}
         <input id="ignore-q" type="search" name="q" value="{{ q }}" placeholder="{{ t('Title, author or series') }}" autocomplete="off" spellcheck="false">
       </label>
@@ -23,7 +21,7 @@
             {% for author in author_suggestions %}
             <form method="post" action="/ignored/authors/add" class="inline-form ignore-chip-form">
               <input type="hidden" name="csrf" value="{{ csrf }}">
-              <input type="hidden" name="next" value="/preferences#ignore">
+              <input type="hidden" name="next" value="/preferences?tab=ignore">
               <input type="hidden" name="name" value="{{ author.name }}">
               <button type="submit" class="example-chip ignore-chip">{{ t('Ignore author') }}: {{ author.name }}</button>
             </form>
@@ -38,7 +36,7 @@
             {% for series in series_suggestions %}
             <form method="post" action="/ignored/series/add" class="inline-form ignore-chip-form">
               <input type="hidden" name="csrf" value="{{ csrf }}">
-              <input type="hidden" name="next" value="/preferences#ignore">
+              <input type="hidden" name="next" value="/preferences?tab=ignore">
               <input type="hidden" name="name" value="{{ series.name }}">
               <input type="hidden" name="asin" value="{{ series.asin }}">
               <button type="submit" class="example-chip ignore-chip">{{ t('Ignore series') }}: {{ series.name }}</button>
@@ -52,7 +50,7 @@
       {% if candidates %}
       <form method="post" action="/ignored/add" class="ignore-candidates-form">
         <input type="hidden" name="csrf" value="{{ csrf }}">
-        <input type="hidden" name="next" value="/preferences#ignore">
+        <input type="hidden" name="next" value="/preferences?tab=ignore">
         <ul class="ignore-candidates">
           {% for item in candidates %}
           <li class="ignore-candidate{% if item.already_ignored %} is-ignored{% endif %}">
@@ -101,7 +99,7 @@
         <span class="ignore-item-date">{{ item.created_text }}</span>
         <form method="post" action="/ignored/remove" class="inline-form">
           <input type="hidden" name="csrf" value="{{ csrf }}">
-          <input type="hidden" name="next" value="/preferences#ignore">
+          <input type="hidden" name="next" value="/preferences?tab=ignore">
           <input type="hidden" name="asin" value="{{ item.asin }}">
           <button type="submit" class="button secondary">{{ t('Remove') }}</button>
         </form>
@@ -122,7 +120,7 @@
         <div class="ignore-item-main"><span class="ignore-item-title">{{ author.name }}</span></div>
         <form method="post" action="/ignored/authors/remove" class="inline-form">
           <input type="hidden" name="csrf" value="{{ csrf }}">
-          <input type="hidden" name="next" value="/preferences#ignore">
+          <input type="hidden" name="next" value="/preferences?tab=ignore">
           <input type="hidden" name="author_key" value="{{ author.key }}">
           <button type="submit" class="button secondary">{{ t('Remove') }}</button>
         </form>
@@ -147,7 +145,7 @@
         </div>
         <form method="post" action="/ignored/series/remove" class="inline-form">
           <input type="hidden" name="csrf" value="{{ csrf }}">
-          <input type="hidden" name="next" value="/preferences#ignore">
+          <input type="hidden" name="next" value="/preferences?tab=ignore">
           <input type="hidden" name="series_key" value="{{ series.key }}">
           <button type="submit" class="button secondary">{{ t('Remove') }}</button>
         </form>
