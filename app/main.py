@@ -500,6 +500,9 @@ def _catalog_title_view(
         "ignore_meta": _ignore_meta(
             info.asin, info.title, info.authors, info.series_name, info.series_asin
         ),
+        "ignore_author": list(info.authors)[0] if info.authors else "",
+        "ignore_series_name": info.series_name or "",
+        "ignore_series_asin": info.series_asin or "",
     }
 
 
@@ -534,10 +537,16 @@ def _ignore_reason_label(reason: str, lang: str = "en") -> str:
     return translate(IGNORE_REASON_LABELS.get(reason, reason), lang)
 
 
-def _ignore_rules(rows: list[Any], series_rows: list[Any]) -> recommender.IgnoreRules:
+def _ignore_rules(
+    rows: list[Any],
+    series_rows: list[Any],
+    author_rows: list[Any] | None = None,
+) -> recommender.IgnoreRules:
     asins: set[str] = set()
     title_keys: set[tuple[str, str]] = set()
     series_keys: set[str] = set()
+    series_asins: set[str] = set()
+    author_keys: set[str] = set()
     for row in rows:
         asin = str(row["asin"] or "").strip().upper()
         if asin:
@@ -549,10 +558,19 @@ def _ignore_rules(rows: list[Any], series_rows: list[Any]) -> recommender.Ignore
         key = str(row["series_key"] or "").strip().casefold()
         if key:
             series_keys.add(key)
+        asin = str(row["series_asin"] or "").strip().upper()
+        if asin:
+            series_asins.add(asin)
+    for row in author_rows or []:
+        key = str(row["author_key"] or "").strip().casefold()
+        if key:
+            author_keys.add(key)
     return recommender.IgnoreRules(
         asins=frozenset(asins),
         title_keys=frozenset(title_keys),
         series_keys=frozenset(series_keys),
+        series_asins=frozenset(series_asins),
+        author_keys=frozenset(author_keys),
     )
 
 
@@ -567,6 +585,7 @@ def _drop_ignored_views(
             title=str(view.get("title") or ""),
             authors=view.get("authors") or [],
             series_name=str(view.get("series_name") or ""),
+            series_asin=str(view.get("series_asin") or ""),
         )
     ]
 
@@ -655,6 +674,9 @@ def _abs_item_view(
         "abs_url": abs_url,
         "url": abs_url or (f"/titles/{item.asin}" if item.asin else ""),
         "ignore_meta": _ignore_meta(item.asin, item.title, item.authors, item.series_name, ""),
+        "ignore_author": list(item.authors)[0] if item.authors else "",
+        "ignore_series_name": item.series_name or "",
+        "ignore_series_asin": "",
     }
 
 
@@ -1500,6 +1522,7 @@ def create_app(
                 title=info.title,
                 authors=info.authors,
                 series_name=info.series_name or "",
+                series_asin=info.series_asin or "",
             ):
                 continue
             picked.add(info.asin.upper())
@@ -1807,6 +1830,10 @@ def create_app(
             watch = _find_follow_watch(watches, kind="author", name=name)
             context = _base_context(request, conn, current_user)
             lang = str(context["lang"])
+            author_key = recommender.author_key(name)
+            ignored_authors = {
+                str(row["author_key"]) for row in db.list_ignored_authors(conn, current_user)
+            }
             watch_view = _watch_view(watch, lang) if watch is not None else None
             abs_index = db.load_abs_index(conn)
             abs_link_base = active.abs_link_base_url
@@ -1818,6 +1845,8 @@ def create_app(
             context.update(
                 {
                     "author_name": name,
+                    "author_key": author_key,
+                    "author_ignored": author_key in ignored_authors,
                     "titles": local_views,
                     "watch": watch_view,
                     "follow_kind": "author",
@@ -1964,6 +1993,11 @@ def create_app(
                 for row in rows
             ]
             watch_view = _watch_view(watch, lang) if watch is not None else None
+            series_ignored = any(
+                str(row["series_key"]) == recommender.series_key(series_name)
+                or str(row["series_asin"] or "").strip().upper() == series_key
+                for row in db.list_ignored_series(conn, current_user)
+            )
             follow_next = request.url.path
             if query_name:
                 follow_next += "?name=" + quote(query_name, safe="")
@@ -1971,6 +2005,8 @@ def create_app(
                 {
                     "series_name": series_name,
                     "series_asin": series_key,
+                    "series_ignored": series_ignored,
+                    "ignore_series_key": recommender.series_key(series_name),
                     "titles": local_views,
                     "watch": watch_view,
                     "follow_kind": "series",
@@ -2397,20 +2433,21 @@ def create_app(
             }
         )
 
-    @app.get("/ignored", response_class=HTMLResponse)
-    def ignored_page(request: Request, q: str | None = None) -> HTMLResponse:
-        """Ignore list: pick titles that should disappear from recommendations."""
-        current_user = str(request.session.get("user") or "")
-        query = " ".join((q or "").split())
+    def _ignore_overview(
+        request: Request,
+        active: Settings,
+        current_user: str,
+        lang: str,
+        abs_index: AbsIndex,
+        abs_link_base: str,
+        query: str,
+    ) -> dict[str, Any]:
+        """Search candidates and lists for the ignore section in Preferences."""
         conn = db.connect(settings.database_path)
         try:
-            active = db.effective_settings(conn, settings)
-            context = _base_context(request, conn, current_user)
-            lang = str(context["lang"])
-            abs_index = db.load_abs_index(conn)
-            abs_link_base = active.abs_link_base_url
             ignored_rows = db.list_ignored_titles(conn, current_user)
             series_rows = db.list_ignored_series(conn, current_user)
+            author_rows = db.list_ignored_authors(conn, current_user)
             local_views = [
                 _title_view(row, current_user, abs_link_base, lang, abs_index=abs_index)
                 for row in db.list_titles(conn, owner=current_user)
@@ -2419,8 +2456,16 @@ def create_app(
             conn.close()
         ignored_reasons = {str(row["asin"]).upper(): str(row["reason"]) for row in ignored_rows}
         series_keys = {str(row["series_key"]) for row in series_rows}
+        series_asins = {
+            str(row["series_asin"] or "").strip().upper()
+            for row in series_rows
+            if str(row["series_asin"] or "").strip()
+        }
+        ignored_author_keys = {str(row["author_key"]) for row in author_rows}
         candidates: list[dict[str, Any]] = []
         catalog_unavailable = False
+        author_suggestions: list[dict[str, Any]] = []
+        series_suggestions: list[dict[str, Any]] = []
         if query:
             needle = query.casefold()
             local_matches = [view for view in local_views if _title_matches(view, needle)][:8]
@@ -2428,10 +2473,12 @@ def create_app(
             if found is None:
                 catalog_unavailable = True
             by_asin: dict[str, dict[str, Any]] = {}
+            matched_views: list[dict[str, Any]] = []
             for view in local_matches:
                 asin = str(view.get("asin") or "").strip().upper()
-                if asin:
+                if asin and asin not in by_asin:
                     by_asin[asin] = _ignore_candidate(view, lang, ignored_reasons)
+                    matched_views.append(view)
             for info in found or []:
                 asin = info.asin.strip().upper()
                 if asin and asin not in by_asin:
@@ -2439,12 +2486,32 @@ def create_app(
                         info, lang, abs_index=abs_index, abs_link_base=abs_link_base
                     )
                     by_asin[asin] = _ignore_candidate(view, lang, ignored_reasons)
+                    matched_views.append(view)
             candidates = list(by_asin.values())[:16]
+            authors_seen: dict[str, str] = {}
+            series_seen: dict[str, dict[str, str]] = {}
+            for view in matched_views:
+                for raw_name in view.get("authors") or []:
+                    name = " ".join(str(raw_name).split())
+                    key = recommender.author_key(name)
+                    if key and key not in ignored_author_keys and key not in authors_seen:
+                        authors_seen[key] = name
+                series_name = str(view.get("series_name") or "").strip()
+                key = recommender.series_key(series_name) if series_name else ""
+                if key and key not in series_keys and key not in series_seen:
+                    series_seen[key] = {
+                        "key": key,
+                        "name": series_name,
+                        "asin": str(view.get("series_asin") or "").strip().upper(),
+                    }
+            author_suggestions = [{"key": key, "name": name} for key, name in authors_seen.items()]
+            series_suggestions = list(series_seen.values())
         ignored_views = []
         for row in ignored_rows:
             authors = _json_list(row["authors"])
             series_name = str(row["series_name"] or "")
             key = recommender.series_key(series_name) if series_name else ""
+            series_asin = str(row["series_asin"] or "").strip().upper()
             reason = str(row["reason"])
             ignored_views.append(
                 {
@@ -2452,32 +2519,49 @@ def create_app(
                     "title": str(row["title"]),
                     "authors_text": ", ".join(authors),
                     "series_name": series_name,
-                    "series_ignored": bool(key and key in series_keys),
+                    "series_ignored": bool(
+                        (key and key in series_keys)
+                        or (series_asin and series_asin in series_asins)
+                    ),
                     "reason": reason,
                     "reason_label": _ignore_reason_label(reason, lang),
                     "created_text": _format_date(str(row["created_at"] or "")[:10], lang),
                 }
             )
-        context.update(
-            {
-                "q": query,
-                "candidates": candidates,
-                "catalog_unavailable": catalog_unavailable,
-                "ignored_titles": ignored_views,
-                "ignored_series": [
-                    {"key": str(row["series_key"]), "name": str(row["series_name"])}
-                    for row in series_rows
-                ],
-            }
-        )
-        return templates.TemplateResponse(request=request, name="ignored.html", context=context)
+        return {
+            "q": query,
+            "candidates": candidates,
+            "catalog_unavailable": catalog_unavailable,
+            "ignored_titles": ignored_views,
+            "ignored_authors": [
+                {"key": str(row["author_key"]), "name": str(row["author_name"])}
+                for row in author_rows
+            ],
+            "ignored_series": [
+                {
+                    "key": str(row["series_key"]),
+                    "name": str(row["series_name"]),
+                    "asin": str(row["series_asin"] or ""),
+                }
+                for row in series_rows
+            ],
+            "author_suggestions": author_suggestions,
+            "series_suggestions": series_suggestions,
+        }
+
+    @app.get("/ignored")
+    def ignored_page(q: str | None = None) -> RedirectResponse:
+        """Old ignore page URL: the list now lives in Preferences."""
+        query = " ".join((q or "").split())
+        target = "/preferences" + (f"?q={quote(query, safe='')}" if query else "") + "#ignore"
+        return RedirectResponse(target, status_code=303)
 
     @app.post("/ignored/add")
     async def add_ignored_titles(request: Request) -> RedirectResponse:
         form = await _read_form_values_and_csrf(request)
         username = str(request.session["user"])
         flat = {key: values[0] for key, values in form.items() if values}
-        next_url = _next_target(flat, "/ignored")
+        next_url = _next_target(flat, "/preferences#ignore")
         reason = (flat.get("reason") or "").strip()
         if reason not in db.IGNORE_REASONS:
             _flash(request, "Choose a reason.", "warning")
@@ -2571,6 +2655,7 @@ def create_app(
                             username,
                             series_key=recommender.series_key(entry["series_name"]),
                             series_name=entry["series_name"],
+                            series_asin=entry["series_asin"],
                             now=now,
                         )
                     added += 1
@@ -2602,7 +2687,71 @@ def create_app(
             _flash(request, "Removed from the ignore list.")
         else:
             _flash(request, "Title was not on the ignore list.", "warning")
-        return _redirect_back(form, "/ignored")
+        return _redirect_back(form, "/preferences#ignore")
+
+    @app.post("/ignored/authors/add")
+    async def add_ignored_author_route(request: Request) -> RedirectResponse:
+        form = await _read_form_and_csrf(request)
+        username = str(request.session["user"])
+        name = " ".join((form.get("name") or "").split())[:200]
+        key = recommender.author_key(name)
+        if not key:
+            _flash(request, "Author name is missing.", "warning")
+            return _redirect_back(form, "/preferences#ignore")
+        conn = db.connect(settings.database_path)
+        try:
+            db.add_ignored_author(
+                conn,
+                username,
+                author_key=key,
+                author_name=name,
+                now=db.utc_now_iso(),
+            )
+        finally:
+            conn.close()
+        _flash(request, "Added author to the ignore list.")
+        return _redirect_back(form, "/preferences#ignore")
+
+    @app.post("/ignored/authors/remove")
+    async def remove_ignored_author_route(request: Request) -> RedirectResponse:
+        form = await _read_form_and_csrf(request)
+        username = str(request.session["user"])
+        key = str(form.get("author_key") or "").strip().casefold()
+        conn = db.connect(settings.database_path)
+        try:
+            removed = bool(key) and db.remove_ignored_author(conn, username, key)
+        finally:
+            conn.close()
+        if removed:
+            _flash(request, "Removed author from the ignore list.")
+        else:
+            _flash(request, "Author was not on the ignore list.", "warning")
+        return _redirect_back(form, "/preferences#ignore")
+
+    @app.post("/ignored/series/add")
+    async def add_ignored_series_route(request: Request) -> RedirectResponse:
+        form = await _read_form_and_csrf(request)
+        username = str(request.session["user"])
+        name = " ".join((form.get("name") or "").split())[:200]
+        key = recommender.series_key(name)
+        asin = str(form.get("asin") or "").strip().upper()
+        if not key:
+            _flash(request, "Series name is missing.", "warning")
+            return _redirect_back(form, "/preferences#ignore")
+        conn = db.connect(settings.database_path)
+        try:
+            db.add_ignored_series(
+                conn,
+                username,
+                series_key=key,
+                series_name=name or asin,
+                series_asin=asin if _ASIN_RE.fullmatch(asin) else None,
+                now=db.utc_now_iso(),
+            )
+        finally:
+            conn.close()
+        _flash(request, "Added series to the ignore list.")
+        return _redirect_back(form, "/preferences#ignore")
 
     @app.post("/ignored/series/remove")
     async def remove_ignored_series_route(request: Request) -> RedirectResponse:
@@ -2618,7 +2767,7 @@ def create_app(
             _flash(request, "Removed series from the ignore list.")
         else:
             _flash(request, "Series was not on the ignore list.", "warning")
-        return _redirect_back(form, "/ignored")
+        return _redirect_back(form, "/preferences#ignore")
 
     @app.get("/settings", response_class=HTMLResponse)
     def settings_page(request: Request) -> HTMLResponse:
@@ -2652,13 +2801,15 @@ def create_app(
         return templates.TemplateResponse(request=request, name="settings.html", context=context)
 
     @app.get("/preferences", response_class=HTMLResponse)
-    def preferences_page(request: Request) -> HTMLResponse:
+    def preferences_page(request: Request, q: str | None = None) -> HTMLResponse:
         current_user = str(request.session.get("user") or "")
         conn = db.connect(settings.database_path)
         try:
             active = db.effective_settings(conn, settings)
             context = _base_context(request, conn, current_user)
             lang = str(context["lang"])
+            abs_index = db.load_abs_index(conn)
+            abs_link_base = active.abs_link_base_url
             preferences = db.get_user_preferences(conn, current_user)
             stored_language = preferences["language"].strip().lower()
             selected_language = stored_language if stored_language in SUPPORTED_LANGUAGES else "en"
@@ -2683,6 +2834,17 @@ def create_app(
             )
         finally:
             conn.close()
+        context.update(
+            _ignore_overview(
+                request,
+                active,
+                current_user,
+                lang,
+                abs_index,
+                abs_link_base,
+                " ".join((q or "").split()),
+            )
+        )
         return templates.TemplateResponse(request=request, name="preferences.html", context=context)
 
     @app.post("/preferences")
@@ -3536,7 +3698,8 @@ def create_app(
             abs_user, reason = resolve_abs_user(conn, active, request)
             ignored_rows = db.list_ignored_titles(conn, current_user)
             ignored_series_rows = db.list_ignored_series(conn, current_user)
-            ignore_rules = _ignore_rules(ignored_rows, ignored_series_rows)
+            ignored_author_rows = db.list_ignored_authors(conn, current_user)
+            ignore_rules = _ignore_rules(ignored_rows, ignored_series_rows, ignored_author_rows)
             excluded = {asin.upper() for asin in db.known_asins(conn)}
             excluded.update(ignore_rules.asins)
             abs_index = db.load_abs_index(conn)
@@ -3797,6 +3960,9 @@ def _title_view(
         "ignore_meta": _ignore_meta(
             row["asin"], row["title"], authors, row["series_name"], row["series_asin"]
         ),
+        "ignore_author": authors[0] if authors else "",
+        "ignore_series_name": row["series_name"] or "",
+        "ignore_series_asin": row["series_asin"] or "",
     }
 
 

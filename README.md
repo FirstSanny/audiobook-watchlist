@@ -67,13 +67,16 @@ It does not download anything. It reports new titles and tracks the path from
   the header search looks the same on every page and submits to Discover; on
   `/discover` itself it jumps to the search card on the page (the mobile search
   icon scrolls there and focuses the field) instead of opening a second field.
-- Keeps an **Ignore list** at `GET /ignored`: search the catalogue or your
-  watchlist, tick one or more titles and choose why — **Already read/listened**
-  (hides only that title from the recommendation panel) or **Didn't like it**
-  (also ignores the whole series). Recommendations, history shelves and the
-  Audiobookshelf shelf skip these titles and series; entries and ignored series
-  can be removed again on the page. Recommendation cards carry a small ignore
-  menu that adds a title with either reason in place.
+- Keeps an **Ignore list** in each user's **Preferences** (`/preferences#ignore`,
+  old `/ignored` URL redirects there): search the catalogue or your watchlist,
+  tick one or more titles and choose why — **Already read/listened** (hides only
+  that title from the recommendation panel) or **Didn't like it** (also ignores
+  the whole series). Authors and series can be ignored directly: on their author
+  and series pages, from the ignore menu on recommendation cards, or as
+  one-click chips in the ignore search results. Recommendations, history shelves
+  and the Audiobookshelf shelf skip ignored titles, authors and series; the
+  ignore list in Preferences shows all three groups and lets you remove entries
+  again.
 - Discover can also be browsed without a search: top-level category tiles from
   the Audible category tree, category pages with subcategory chips, sorting
   (bestsellers, new releases, top rated) and paging, plus cover shelves for
@@ -211,14 +214,19 @@ The UI is a PWA and can be installed from the browser ("Add to home screen" /
   twice and flashes "Already following.".
 - `GET /lists` groups titles into the shelves Reserved, Bought, Available in
   Audiobookshelf and Ignored.
-- `GET /ignored` is the **Ignore list** page: search titles from the Audible
-  catalogue and your watchlist, tick titles, pick a reason (**Already
-  read/listened** or **Didn't like it**) and add them; the page lists the
-  current ignored titles and ignored series with remove buttons. Titles (and,
-  for "Didn't like it", whole series) are hidden from the recommendation panel,
-  including the LLM picks and the unlistened Audiobookshelf shelf; tables
-  `ignored_titles` and `ignored_series` are per user. `POST /ignored/add`,
-  `POST /ignored/remove` and `POST /ignored/series/remove` back the forms.
+- **Preferences** (`/preferences`) holds the per-user ignore list
+  (`#ignore`): search titles from the Audible catalogue and your watchlist, tick
+  titles and pick a reason (**Already read/listened** or **Didn't like it**), or
+  ignore authors and series directly from the search-result chips; the page
+  lists ignored titles, ignored authors and ignored series with remove buttons.
+  Titles (and, for "Didn't like it", whole series) plus ignored authors are
+  hidden from the recommendation panel, including the LLM picks and the
+  unlistened Audiobookshelf shelf; tables `ignored_titles`, `ignored_series`
+  (optional `series_asin`) and `ignored_authors` are per user. Author and series
+  pages carry an ignore/undo button, recommendation cards have an ignore menu
+  for title/author/series. `GET /ignored` redirects to `/preferences#ignore`;
+  `POST /ignored/add`, `/ignored/remove`, `/ignored/authors/add|remove` and
+  `/ignored/series/add|remove` back the forms.
 - `GET /search?q=&sort=` searches your titles (title, subtitle, authors, series,
   ASIN, publisher; sortable by newest, oldest, title or author) and also asks the
   live Audible catalogue for matches, shown as a second "From the Audible

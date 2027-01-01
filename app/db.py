@@ -122,8 +122,17 @@ CREATE TABLE IF NOT EXISTS ignored_series (
     username TEXT NOT NULL,
     series_key TEXT NOT NULL,
     series_name TEXT NOT NULL,
+    series_asin TEXT,
     created_at TEXT NOT NULL,
     PRIMARY KEY (username, series_key)
+);
+
+CREATE TABLE IF NOT EXISTS ignored_authors (
+    username TEXT NOT NULL,
+    author_key TEXT NOT NULL,
+    author_name TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (username, author_key)
 );
 """
 
@@ -261,6 +270,12 @@ def _backfill_title_members(conn: sqlite3.Connection) -> None:
     )
 
 
+def _ensure_ignored_series_columns(conn: sqlite3.Connection) -> None:
+    existing = {str(row["name"]) for row in conn.execute("PRAGMA table_info(ignored_series)")}
+    if existing and "series_asin" not in existing:
+        conn.execute("ALTER TABLE ignored_series ADD COLUMN series_asin TEXT")
+
+
 def init_db(path: str | Path) -> None:
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     conn = connect(path)
@@ -271,6 +286,7 @@ def init_db(path: str | Path) -> None:
         _ensure_watch_columns(conn)
         _ensure_title_columns(conn)
         _ensure_user_columns(conn)
+        _ensure_ignored_series_columns(conn)
         _backfill_title_members(conn)
     finally:
         conn.close()
@@ -751,17 +767,21 @@ def add_ignored_series(
     *,
     series_key: str,
     series_name: str,
+    series_asin: str | None = None,
     now: str,
 ) -> None:
     key = str(series_key or "").strip().casefold()
     if not key:
         return
+    asin = str(series_asin or "").strip().upper() or None
     conn.execute(
-        "INSERT INTO ignored_series (username, series_key, series_name, created_at)"
-        " VALUES (?, ?, ?, ?)"
+        "INSERT INTO ignored_series (username, series_key, series_name, series_asin, created_at)"
+        " VALUES (?, ?, ?, ?, ?)"
         " ON CONFLICT(username, series_key) DO UPDATE SET"
-        " series_name = excluded.series_name, created_at = excluded.created_at",
-        (username, key, str(series_name or "").strip() or key, now),
+        " series_name = excluded.series_name,"
+        " series_asin = COALESCE(excluded.series_asin, ignored_series.series_asin),"
+        " created_at = excluded.created_at",
+        (username, key, str(series_name or "").strip() or key, asin, now),
     )
 
 
@@ -778,6 +798,44 @@ def list_ignored_series(conn: sqlite3.Connection, username: str) -> list[sqlite3
         conn.execute(
             "SELECT * FROM ignored_series WHERE username = ?"
             " ORDER BY created_at DESC, series_name COLLATE NOCASE",
+            (username,),
+        ).fetchall()
+    )
+
+
+def add_ignored_author(
+    conn: sqlite3.Connection,
+    username: str,
+    *,
+    author_key: str,
+    author_name: str,
+    now: str,
+) -> None:
+    key = str(author_key or "").strip().casefold()
+    if not key:
+        return
+    conn.execute(
+        "INSERT INTO ignored_authors (username, author_key, author_name, created_at)"
+        " VALUES (?, ?, ?, ?)"
+        " ON CONFLICT(username, author_key) DO UPDATE SET"
+        " author_name = excluded.author_name, created_at = excluded.created_at",
+        (username, key, str(author_name or "").strip() or key, now),
+    )
+
+
+def remove_ignored_author(conn: sqlite3.Connection, username: str, author_key: str) -> bool:
+    cur = conn.execute(
+        "DELETE FROM ignored_authors WHERE username = ? AND author_key = ?",
+        (username, str(author_key or "").strip().casefold()),
+    )
+    return cur.rowcount == 1
+
+
+def list_ignored_authors(conn: sqlite3.Connection, username: str) -> list[sqlite3.Row]:
+    return list(
+        conn.execute(
+            "SELECT * FROM ignored_authors WHERE username = ?"
+            " ORDER BY created_at DESC, author_name COLLATE NOCASE",
             (username,),
         ).fetchall()
     )

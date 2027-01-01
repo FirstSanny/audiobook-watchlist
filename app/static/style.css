@@ -2594,3 +2594,65 @@ a.ignore-item-title:hover {
   background: rgba(154, 163, 178, 0.16);
   color: var(--muted);
 }
+
+/* Ignore list in Preferences: entity controls */
+
+.entity-ignore {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.ignore-settings {
+  margin-top: 2rem;
+}
+
+.ignore-settings h3 {
+  margin: 0 0 0.5rem;
+  font-size: 0.98rem;
+}
+
+.ignore-picker h3 {
+  margin: 0 0 0.75rem;
+}
+
+.ignore-entities {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0.25rem 0 0.9rem;
+}
+
+.ignore-entity-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.ignore-entity-label {
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.ignore-entity-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.ignore-chip-form {
+  margin: 0;
+}
+
+.ignore-chip {
+  border: 1px solid var(--line);
+  cursor: pointer;
+}
+
+.ignore-chip:hover {
+  border-color: var(--danger);
+  color: var(--danger);
+}

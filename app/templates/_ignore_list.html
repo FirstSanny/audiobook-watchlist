@@ -1,0 +1,161 @@
+<section class="ignore-settings" id="ignore" aria-labelledby="ignore-heading">
+  <div class="section-head">
+    <h2 id="ignore-heading">{{ t('Ignore list') }}</h2>
+    <p class="muted">{{ t('Titles, authors and series here are hidden from your recommendations.') }}</p>
+  </div>
+
+  <div class="panel ignore-picker">
+    <h3>{{ t('Add titles') }}</h3>
+    <form method="get" action="/preferences" class="search-page-form ignore-search-form" role="search">
+      <label for="ignore-q">{{ t('Search titles or authors') }}
+        <input id="ignore-q" type="search" name="q" value="{{ q }}" placeholder="{{ t('Title, author or series') }}" autocomplete="off" spellcheck="false">
+      </label>
+      <button type="submit" class="button">{{ t('Search') }}</button>
+    </form>
+    {% if q %}
+      {% if catalog_unavailable %}<p class="hint">{{ t('The Audible catalogue is unavailable right now — results only include your own lists.') }}</p>{% endif %}
+      {% if author_suggestions or series_suggestions %}
+      <div class="ignore-entities">
+        {% if author_suggestions %}
+        <div class="ignore-entity-group">
+          <span class="ignore-entity-label">{{ t('Authors') }}</span>
+          <div class="ignore-entity-chips">
+            {% for author in author_suggestions %}
+            <form method="post" action="/ignored/authors/add" class="inline-form ignore-chip-form">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <input type="hidden" name="next" value="/preferences#ignore">
+              <input type="hidden" name="name" value="{{ author.name }}">
+              <button type="submit" class="example-chip ignore-chip">{{ t('Ignore author') }}: {{ author.name }}</button>
+            </form>
+            {% endfor %}
+          </div>
+        </div>
+        {% endif %}
+        {% if series_suggestions %}
+        <div class="ignore-entity-group">
+          <span class="ignore-entity-label">{{ t('Series') }}</span>
+          <div class="ignore-entity-chips">
+            {% for series in series_suggestions %}
+            <form method="post" action="/ignored/series/add" class="inline-form ignore-chip-form">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <input type="hidden" name="next" value="/preferences#ignore">
+              <input type="hidden" name="name" value="{{ series.name }}">
+              <input type="hidden" name="asin" value="{{ series.asin }}">
+              <button type="submit" class="example-chip ignore-chip">{{ t('Ignore series') }}: {{ series.name }}</button>
+            </form>
+            {% endfor %}
+          </div>
+        </div>
+        {% endif %}
+      </div>
+      {% endif %}
+      {% if candidates %}
+      <form method="post" action="/ignored/add" class="ignore-candidates-form">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="next" value="/preferences#ignore">
+        <ul class="ignore-candidates">
+          {% for item in candidates %}
+          <li class="ignore-candidate{% if item.already_ignored %} is-ignored{% endif %}">
+            <label class="ignore-pick">
+              <input type="checkbox" name="asin" value="{{ item.asin }}">
+              <span class="ignore-pick-cover" aria-hidden="true">
+                {% if item.cover_url %}<img src="{{ item.cover_url }}" alt="" loading="lazy" referrerpolicy="no-referrer">{% else %}<span class="cover-placeholder">{{ item.cover_letter }}</span>{% endif %}
+              </span>
+              <span class="ignore-pick-text">
+                <span class="ignore-pick-title">{{ item.title }}</span>
+                <span class="ignore-pick-meta">{% if item.authors_text %}{{ item.authors_text }}{% endif %}{% if item.series_text %} · {{ item.series_text }}{% endif %}</span>
+                {% if item.already_ignored %}<span class="badge badge-muted">{{ t('On the ignore list') }}: {{ item.reason_label }}</span>{% endif %}
+              </span>
+            </label>
+            <input type="hidden" name="meta" value="{{ item.meta_json }}">
+          </li>
+          {% endfor %}
+        </ul>
+        <fieldset class="ignore-reasons">
+          <legend>{{ t('Reason') }}</legend>
+          <label><input type="radio" name="reason" value="already_read" checked> {{ t('Already read/listened') }}</label>
+          <label><input type="radio" name="reason" value="disliked"> {{ t("Didn't like it") }}</label>
+        </fieldset>
+        <button type="submit" class="button">{{ t('Add selected to ignore list') }}</button>
+      </form>
+      {% elif not author_suggestions and not series_suggestions %}
+      <p class="empty">{{ t('No titles matched your search.') }}</p>
+      {% endif %}
+    {% else %}
+    <p class="hint">{{ t('Search the Audible catalogue or your watchlist, then pick the titles you never want to see again.') }}</p>
+    {% endif %}
+  </div>
+
+  <section class="ignore-current" aria-labelledby="ignore-titles-heading">
+    <h3 id="ignore-titles-heading">{{ t('Ignored titles') }} <span class="count">{{ ignored_titles|length }}</span></h3>
+    {% if ignored_titles %}
+    <ul class="ignore-list">
+      {% for item in ignored_titles %}
+      <li class="ignore-item">
+        <div class="ignore-item-main">
+          <a class="ignore-item-title" href="/titles/{{ item.asin }}">{{ item.title }}</a>
+          <p class="ignore-item-meta">{{ item.authors_text }}{% if item.series_name %} · {{ item.series_name }}{% endif %}</p>
+        </div>
+        <span class="badge badge-{{ item.reason }}">{{ item.reason_label }}</span>
+        {% if item.series_ignored %}<span class="badge badge-series">{{ t('Series ignored') }}</span>{% endif %}
+        <span class="ignore-item-date">{{ item.created_text }}</span>
+        <form method="post" action="/ignored/remove" class="inline-form">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="next" value="/preferences#ignore">
+          <input type="hidden" name="asin" value="{{ item.asin }}">
+          <button type="submit" class="button secondary">{{ t('Remove') }}</button>
+        </form>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="empty">{{ t('No ignored titles yet.') }}</p>
+    {% endif %}
+  </section>
+
+  <section class="ignore-current" aria-labelledby="ignore-authors-heading">
+    <h3 id="ignore-authors-heading">{{ t('Ignored authors') }} <span class="count">{{ ignored_authors|length }}</span></h3>
+    {% if ignored_authors %}
+    <ul class="ignore-list">
+      {% for author in ignored_authors %}
+      <li class="ignore-item">
+        <div class="ignore-item-main"><span class="ignore-item-title">{{ author.name }}</span></div>
+        <form method="post" action="/ignored/authors/remove" class="inline-form">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="next" value="/preferences#ignore">
+          <input type="hidden" name="author_key" value="{{ author.key }}">
+          <button type="submit" class="button secondary">{{ t('Remove') }}</button>
+        </form>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="empty">{{ t('No ignored authors yet.') }}</p>
+    {% endif %}
+  </section>
+
+  <section class="ignore-current" aria-labelledby="ignore-series-heading">
+    <h3 id="ignore-series-heading">{{ t('Ignored series') }} <span class="count">{{ ignored_series|length }}</span></h3>
+    <p class="muted">{{ t('Titles from these series are hidden from your recommendations.') }}</p>
+    {% if ignored_series %}
+    <ul class="ignore-list">
+      {% for series in ignored_series %}
+      <li class="ignore-item">
+        <div class="ignore-item-main">
+          <span class="ignore-item-title">{{ series.name }}</span>
+          {% if series.asin %}<span class="ignore-item-date">{{ series.asin }}</span>{% endif %}
+        </div>
+        <form method="post" action="/ignored/series/remove" class="inline-form">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="next" value="/preferences#ignore">
+          <input type="hidden" name="series_key" value="{{ series.key }}">
+          <button type="submit" class="button secondary">{{ t('Remove') }}</button>
+        </form>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="empty">{{ t('No ignored series yet.') }}</p>
+    {% endif %}
+  </section>
+</section>

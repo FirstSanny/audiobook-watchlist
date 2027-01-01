@@ -543,6 +543,23 @@ TRANSLATIONS: dict[str, str] = {
     "Recommendations could not be loaded right now. Reload the page to retry.": (
         "Empfehlungen konnten gerade nicht geladen werden. Seite neu laden zum Wiederholen."
     ),
+    # Ignore list in Preferences: authors and series
+    "Titles, authors and series here are hidden from your recommendations.": (
+        "Titel, Autoren und Serien hier werden in deinen Empfehlungen ausgeblendet."
+    ),
+    "Ignored authors": "Ignorierte Autoren",
+    "No ignored authors yet.": "Noch keine ignorierten Autoren.",
+    "No ignored series yet.": "Noch keine ignorierten Serien.",
+    "Ignore author": "Autor ignorieren",
+    "Ignore series": "Serie ignorieren",
+    "Stop ignoring": "Nicht mehr ignorieren",
+    "Hidden from recommendations": "In Empfehlungen ausgeblendet",
+    "Author name is missing.": "Autorenname fehlt.",
+    "Series name is missing.": "Serienname fehlt.",
+    "Added author to the ignore list.": "Autor zur Ignorierliste hinzugefügt.",
+    "Removed author from the ignore list.": "Autor von der Ignorierliste entfernt.",
+    "Author was not on the ignore list.": "Autor stand nicht auf der Ignorierliste.",
+    "Added series to the ignore list.": "Serie zur Ignorierliste hinzugefügt.",
 }
 
 TRANSLATIONS_BY_LANGUAGE: dict[str, dict[str, str]] = {"de": TRANSLATIONS}

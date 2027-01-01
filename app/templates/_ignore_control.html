@@ -20,6 +20,23 @@
       <input type="hidden" name="reason" value="disliked">
       <button type="submit" class="ignore-choice ignore-choice-dislike">{{ t("Didn't like it") }}</button>
     </form>
+    {% if ignore_author %}
+    <form method="post" action="/ignored/authors/add" class="ignore-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="next" value="{{ ignore_next if ignore_next is defined else current_url }}">
+      <input type="hidden" name="name" value="{{ ignore_author }}">
+      <button type="submit" class="ignore-choice">{{ t('Ignore author') }}: {{ ignore_author }}</button>
+    </form>
+    {% endif %}
+    {% if ignore_series_name %}
+    <form method="post" action="/ignored/series/add" class="ignore-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="next" value="{{ ignore_next if ignore_next is defined else current_url }}">
+      <input type="hidden" name="name" value="{{ ignore_series_name }}">
+      <input type="hidden" name="asin" value="{{ ignore_series_asin|default('') }}">
+      <button type="submit" class="ignore-choice">{{ t('Ignore series') }}: {{ ignore_series_name }}</button>
+    </form>
+    {% endif %}
     <p class="ignore-menu-note">{{ t("Didn't like it also ignores the series.") }}</p>
   </div>
 </details>

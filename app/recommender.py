@@ -58,11 +58,13 @@ class LlmError(RuntimeError):
 
 @dataclass(frozen=True)
 class IgnoreRules:
-    """Titles (and optionally whole series) hidden from a user's recommendations."""
+    """Titles, authors and series hidden from a user's recommendations."""
 
     asins: frozenset[str] = frozenset()
     title_keys: frozenset[tuple[str, str]] = frozenset()
     series_keys: frozenset[str] = frozenset()
+    series_asins: frozenset[str] = frozenset()
+    author_keys: frozenset[str] = frozenset()
 
     def matches(
         self,
@@ -71,12 +73,22 @@ class IgnoreRules:
         title: Any = "",
         authors: Any = (),
         series_name: Any = "",
+        series_asin: Any = "",
     ) -> bool:
         if asin and str(asin).strip().upper() in self.asins:
             return True
         if title and title_identity(title, authors) in self.title_keys:
             return True
-        return bool(series_name and series_key(series_name) in self.series_keys)
+        if series_asin and str(series_asin).strip().upper() in self.series_asins:
+            return True
+        if series_name and series_key(series_name) in self.series_keys:
+            return True
+        names = authors if isinstance(authors, (list, tuple, set, frozenset)) else [authors]
+        for name in names:
+            key = author_key(name)
+            if key and key in self.author_keys:
+                return True
+        return False
 
     def signature(self) -> tuple[Any, ...]:
         """Hashable fingerprint for caches: changes as soon as the ignore list changes."""
@@ -84,6 +96,8 @@ class IgnoreRules:
             tuple(sorted(self.asins)),
             tuple(sorted(self.title_keys)),
             tuple(sorted(self.series_keys)),
+            tuple(sorted(self.series_asins)),
+            tuple(sorted(self.author_keys)),
         )
 
 
@@ -598,6 +612,7 @@ def _usable(
         title=info.title,
         authors=info.authors,
         series_name=info.series_name,
+        series_asin=info.series_asin,
     ):
         return False
     return not info.is_preorder
@@ -899,6 +914,11 @@ def heard_keys(sessions: list[dict[str, Any]]) -> tuple[set[str], set[str]]:
         if asin:
             asins.add(asin)
     return item_ids, asins
+
+
+def author_key(name: Any) -> str:
+    """Normalized author identity used by the ignore list."""
+    return normalize_text(" ".join(str(name or "").split()))
 
 
 def title_identity(title: Any, authors: Any = ()) -> tuple[str, str]:

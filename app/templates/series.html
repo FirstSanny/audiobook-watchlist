@@ -9,6 +9,25 @@
     {% include "_follow_badge.html" %}
   </div>
   {% include "_follow.html" %}
+  <div class="entity-ignore">
+    {% if series_ignored %}
+    <span class="badge badge-disliked">{{ t('Hidden from recommendations') }}</span>
+    <form method="post" action="/ignored/series/remove" class="inline-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="next" value="{{ follow_next }}">
+      <input type="hidden" name="series_key" value="{{ ignore_series_key }}">
+      <button type="submit" class="button secondary small">{{ t('Stop ignoring') }}</button>
+    </form>
+    {% else %}
+    <form method="post" action="/ignored/series/add" class="inline-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="next" value="{{ follow_next }}">
+      <input type="hidden" name="name" value="{{ series_name }}">
+      <input type="hidden" name="asin" value="{{ series_asin }}">
+      <button type="submit" class="button secondary small">{{ t('Ignore series') }}</button>
+    </form>
+    {% endif %}
+  </div>
   {% if catalog_unavailable %}<p class="muted">{{ t('Live catalogue results are unavailable right now.') }}</p>{% endif %}
 </div>
 

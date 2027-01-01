@@ -1165,6 +1165,12 @@ def test_recommendations_template_translations_exist() -> None:
         "Hide from recommendations",
         "Ignored titles",
         "Ignored series",
+        "Ignored authors",
+        "Ignore author",
+        "Ignore series",
+        "Stop ignoring",
+        "Hidden from recommendations",
+        "Titles, authors and series here are hidden from your recommendations.",
         "Reading your listening history…",
         "Recommendations could not be loaded right now. Reload the page to retry.",
     ):
@@ -1335,15 +1341,20 @@ def ignored_rows(settings: Settings, user: str = "akadmin") -> list[Any]:
         conn.close()
 
 
-def test_ignore_rules_match_asin_title_and_series() -> None:
+def test_ignore_rules_match_asin_title_series_and_author() -> None:
     rules = recommender.IgnoreRules(
         asins=frozenset({"B0AAA00001"}),
         title_keys=frozenset({recommender.title_identity("Der Titel", ["Anna Example"])}),
         series_keys=frozenset({recommender.series_key("Drachenwacht #2")}),
+        series_asins=frozenset({"B0SERIES01"}),
+        author_keys=frozenset({recommender.author_key("  Anna   Example ")}),
     )
     assert rules.matches(asin="b0aaa00001")
     assert rules.matches(title="  Der  Titel! ", authors=["Anna Example"])
     assert rules.matches(series_name="Drachenwacht")
+    assert rules.matches(series_name="Andere Schreibweise", series_asin="b0series01")
+    assert rules.matches(authors=["Anna Example"])
+    assert rules.matches(authors=("Anna Example", "Co Author"))
     assert not rules.matches(
         asin="B0OTHER001", title="Anderes Buch", authors=["X"], series_name="Andere Reihe"
     )
@@ -1386,11 +1397,36 @@ def test_db_ignore_list_keeps_users_apart_and_upserts(settings: Settings) -> Non
         assert [(row["asin"], row["reason"], row["series_name"]) for row in alice] == [
             ("B0AAA00001", "disliked", "Reihe")
         ]
-        db.add_ignored_series(conn, "alice", series_key="Reihe", series_name="Reihe", now=T0)
-        assert [row["series_key"] for row in db.list_ignored_series(conn, "alice")] == ["reihe"]
+        db.add_ignored_series(
+            conn,
+            "alice",
+            series_key="Reihe",
+            series_name="Reihe",
+            series_asin="B0SERIES01",
+            now=T0,
+        )
+        series = db.list_ignored_series(conn, "alice")
+        assert [(row["series_key"], row["series_asin"]) for row in series] == [
+            ("reihe", "B0SERIES01")
+        ]
+        db.add_ignored_author(
+            conn,
+            "alice",
+            author_key=recommender.author_key("Anna Example"),
+            author_name="Anna Example",
+            now=T0,
+        )
+        assert [row["author_name"] for row in db.list_ignored_authors(conn, "alice")] == [
+            "Anna Example"
+        ]
+        assert db.list_ignored_authors(conn, "bob") == []
         assert db.remove_ignored_title(conn, "alice", "B0AAA00001") is True
         assert db.remove_ignored_title(conn, "alice", "B0AAA00001") is False
         assert db.remove_ignored_series(conn, "alice", "REIHE") is True
+        assert (
+            db.remove_ignored_author(conn, "alice", recommender.author_key("Anna Example")) is True
+        )
+        assert db.remove_ignored_author(conn, "alice", "anna example") is False
         assert [row["asin"] for row in db.list_ignored_titles(conn, "bob")] == ["B0BOB00001"]
     finally:
         conn.close()
@@ -1417,18 +1453,27 @@ def test_ignore_list_page_searches_adds_and_removes_titles(settings: Settings) -
     with client_for(
         settings, user="alice", csrf="tok", audible_factory=lambda _settings: fake
     ) as client:
-        page = client.get("/ignored")
+        redirect = client.get("/ignored", follow_redirects=False)
+        assert redirect.status_code == 303
+        assert redirect.headers["location"] == "/preferences#ignore"
+        page = client.get("/preferences")
         assert page.status_code == 200
         assert "Ignore list" in page.text
         assert "No ignored titles yet." in page.text
-        assert 'action="/ignored"' in page.text
+        assert "No ignored authors yet." in page.text
+        assert "No ignored series yet." in page.text
+        assert 'action="/preferences"' in page.text
 
-        results = client.get("/ignored", params={"q": "primal"})
+        results = client.get("/preferences", params={"q": "primal"})
         assert results.status_code == 200
         assert 'name="asin" value="B0PRIMAL01"' in results.text
         assert 'name="asin" value="B0PRIMAL02"' in results.text
         assert 'name="reason" value="already_read"' in results.text
         assert 'name="reason" value="disliked"' in results.text
+        assert 'action="/ignored/authors/add"' in results.text
+        assert 'action="/ignored/series/add"' in results.text
+        assert "Ignore author: Zogarth" in results.text
+        assert "Ignore series: Primal Hunter" in results.text
         metas = re.findall(r'name="meta" value="([^"]+)"', results.text)
         assert len(metas) == 2
 
@@ -1436,7 +1481,7 @@ def test_ignore_list_page_searches_adds_and_removes_titles(settings: Settings) -
             "/ignored/add",
             data={
                 "csrf": "tok",
-                "next": "/ignored",
+                "next": "/preferences#ignore",
                 "asin": ["B0PRIMAL01", "B0PRIMAL02"],
                 "meta": metas,
                 "reason": "disliked",
@@ -1449,19 +1494,20 @@ def test_ignore_list_page_searches_adds_and_removes_titles(settings: Settings) -
         assert "Primal Hunter 2" in added.text
         assert "Ignored series" in added.text
         assert 'value="primal hunter"' in added.text
+        assert "B0PRIMALSR" in added.text
         assert "badge-disliked" in added.text
         assert "badge-series" in added.text
 
         with client_for(
             settings, user="bob", csrf="tok", audible_factory=lambda _settings: fake
         ) as bob:
-            bob_page = bob.get("/ignored")
+            bob_page = bob.get("/preferences")
         assert "No ignored titles yet." in bob_page.text
         assert "Primal Hunter 1" not in bob_page.text
 
         removed = client.post(
             "/ignored/remove",
-            data={"csrf": "tok", "next": "/ignored", "asin": "B0PRIMAL01"},
+            data={"csrf": "tok", "next": "/preferences#ignore", "asin": "B0PRIMAL01"},
             follow_redirects=True,
         )
         assert "Removed from the ignore list." in removed.text
@@ -1470,26 +1516,134 @@ def test_ignore_list_page_searches_adds_and_removes_titles(settings: Settings) -
 
         series_removed = client.post(
             "/ignored/series/remove",
-            data={"csrf": "tok", "next": "/ignored", "series_key": "primal hunter"},
+            data={"csrf": "tok", "next": "/preferences#ignore", "series_key": "primal hunter"},
             follow_redirects=True,
         )
         assert "Removed series from the ignore list." in series_removed.text
-        assert "Ignored series" not in series_removed.text
+        assert "No ignored series yet." in series_removed.text
+        assert 'value="primal hunter"' not in series_removed.text
     rows = ignored_rows(settings, "alice")
     assert [row["asin"] for row in rows] == ["B0PRIMAL02"]
     assert rows[0]["reason"] == "disliked"
+
+
+def test_preferences_ignore_list_edits_authors_and_series(settings: Settings) -> None:
+    with client_for(settings, user="alice", csrf="tok") as client:
+        author_added = client.post(
+            "/ignored/authors/add",
+            data={"csrf": "tok", "next": "/preferences#ignore", "name": "Anna Example"},
+            follow_redirects=True,
+        )
+        assert author_added.status_code == 200
+        assert "Added author to the ignore list." in author_added.text
+        assert "Ignored authors" in author_added.text
+        assert "Anna Example" in author_added.text
+        assert 'action="/ignored/authors/remove"' in author_added.text
+
+        series_added = client.post(
+            "/ignored/series/add",
+            data={
+                "csrf": "tok",
+                "next": "/preferences#ignore",
+                "name": "Drachenwacht",
+                "asin": "B0SER01XXX",
+            },
+            follow_redirects=True,
+        )
+        assert "Added series to the ignore list." in series_added.text
+        assert "Ignored series" in series_added.text
+        assert "Drachenwacht" in series_added.text
+        assert "B0SER01XXX" in series_added.text
+        assert 'action="/ignored/series/remove"' in series_added.text
+
+        author_removed = client.post(
+            "/ignored/authors/remove",
+            data={
+                "csrf": "tok",
+                "next": "/preferences#ignore",
+                "author_key": recommender.author_key("Anna Example"),
+            },
+            follow_redirects=True,
+        )
+        assert "Removed author from the ignore list." in author_removed.text
+        assert "Anna Example" not in author_removed.text
+
+        series_removed = client.post(
+            "/ignored/series/remove",
+            data={"csrf": "tok", "next": "/preferences#ignore", "series_key": "drachenwacht"},
+            follow_redirects=True,
+        )
+        assert "Removed series from the ignore list." in series_removed.text
+    conn = db.connect(settings.database_path)
+    try:
+        assert db.list_ignored_authors(conn, "alice") == []
+        assert db.list_ignored_series(conn, "alice") == []
+    finally:
+        conn.close()
+
+
+def test_author_and_series_pages_offer_direct_ignore(settings: Settings) -> None:
+    db.init_db(settings.database_path)
+    watch_id = make_watch(settings, kind="series", name="Primal Hunter", asin="B0F7587KQG")
+    make_title(
+        settings,
+        "B0TEST0001",
+        watch_id=watch_id,
+        title="Primal Hunter 1",
+        authors=("Zogarth",),
+        series_name="Primal Hunter",
+        series_asin="B0F7587KQG",
+        sequence="1",
+    )
+    with client_for(settings, user="alice", csrf="tok") as client:
+        author_page = client.get("/authors/Zogarth")
+        assert author_page.status_code == 200
+        assert 'action="/ignored/authors/add"' in author_page.text
+        assert 'name="name" value="Zogarth"' in author_page.text
+        ignored_author = client.post(
+            "/ignored/authors/add",
+            data={"csrf": "tok", "next": "/authors/Zogarth", "name": "Zogarth"},
+            follow_redirects=True,
+        )
+        assert "Added author to the ignore list." in ignored_author.text
+        assert 'action="/ignored/authors/remove"' in ignored_author.text
+        assert "Stop ignoring" in ignored_author.text
+
+        series_page = client.get("/series/B0F7587KQG")
+        assert series_page.status_code == 200
+        assert 'action="/ignored/series/add"' in series_page.text
+        assert 'name="name" value="Primal Hunter"' in series_page.text
+        assert 'name="asin" value="B0F7587KQG"' in series_page.text
+        ignored_series = client.post(
+            "/ignored/series/add",
+            data={
+                "csrf": "tok",
+                "next": "/series/B0F7587KQG",
+                "name": "Primal Hunter",
+                "asin": "B0F7587KQG",
+            },
+            follow_redirects=True,
+        )
+        assert "Added series to the ignore list." in ignored_series.text
+        assert 'action="/ignored/series/remove"' in ignored_series.text
+        assert "Stop ignoring" in ignored_series.text
 
 
 def test_ignore_list_add_requires_reason_and_selection(settings: Settings) -> None:
     with client_for(settings, user="alice", csrf="tok") as client:
         no_reason = client.post(
             "/ignored/add",
-            data={"csrf": "tok", "next": "/ignored", "asin": "B0AAA00001", "reason": ""},
+            data={
+                "csrf": "tok",
+                "next": "/preferences#ignore",
+                "asin": "B0AAA00001",
+                "reason": "",
+            },
             follow_redirects=True,
         )
         no_title = client.post(
             "/ignored/add",
-            data={"csrf": "tok", "next": "/ignored", "reason": "already_read"},
+            data={"csrf": "tok", "next": "/preferences#ignore", "reason": "already_read"},
             follow_redirects=True,
         )
     assert "Choose a reason." in no_reason.text
@@ -1540,6 +1694,8 @@ def test_recs_fragment_hides_ignored_title_and_whole_series(settings: Settings) 
     assert "Band 2" in base
     assert "Freies Buch" in base
     assert 'action="/ignored/add"' in base
+    assert 'action="/ignored/authors/add"' in base
+    assert 'action="/ignored/series/add"' in base
     assert 'value="already_read"' in base
     assert 'value="disliked"' in base
 
@@ -1645,3 +1801,68 @@ def test_discover_loading_uses_skeleton_and_progress_steps(settings: Settings) -
     assert 'data-step-3="Asking the AI for its picks…"' in landing.text
     assert "data-loading-error=" in landing.text
     assert "Loading recommendations…" in landing.text
+
+
+def add_ignored_author(settings: Settings, name: str, user: str = "akadmin") -> None:
+    db.init_db(settings.database_path)
+    conn = db.connect(settings.database_path)
+    try:
+        db.add_ignored_author(
+            conn,
+            user,
+            author_key=recommender.author_key(name),
+            author_name=name,
+            now=T0,
+        )
+    finally:
+        conn.close()
+
+
+def test_recs_fragment_hides_ignored_author_from_rails_and_llm(settings: Settings) -> None:
+    active = llm_settings(settings)
+
+    def build_catalogue() -> FakeCatalog:
+        return FakeCatalog(
+            categories=CATEGORY_TREE,
+            category_results={
+                ("18571911011", "AvgRating", 0): [
+                    catalog_product("B0AUTH0001", "Buch von Anna", authors=("Anna Example",)),
+                    catalog_product("B0AUTH0002", "Buch von Zogarth", authors=("Zogarth",)),
+                ]
+            },
+            author_results={
+                "Anna Example": [
+                    catalog_product("B0AUTH0003", "Noch ein Anna Buch", authors=("Anna Example",))
+                ]
+            },
+        )
+
+    add_ignored_author(settings, "Anna Example")
+    llm = FakeLlm(
+        json.dumps({"categories": ["18571911011"], "keywords": [], "authors": []}),
+        json.dumps(
+            {
+                "picks": [
+                    {"asin": "B0AUTH0001", "reason": "ignorierter Autor"},
+                    {"asin": "B0AUTH0002", "reason": "guter Tipp"},
+                ]
+            }
+        ),
+    )
+    with client_for(
+        active,
+        user="akadmin",
+        csrf="tok",
+        email="ale.bartsch@gmail.com",
+        audible_factory=lambda _settings: build_catalogue(),
+        abs_factory=lambda _settings: history_fake(),
+        llm_factory=lambda _settings: llm,
+    ) as client:
+        fragment = client.get("/recommendations?wish=Fantasy")
+    assert fragment.status_code == 200
+    assert "Buch von Anna" not in fragment.text
+    assert "Noch ein Anna Buch" not in fragment.text
+    assert "Because you listened to Anna Example" not in fragment.text
+    assert "guter Tipp" in fragment.text
+    assert "ignorierter Autor" not in fragment.text
+    assert "B0AUTH0001" not in user_prompt(llm.calls[1])
