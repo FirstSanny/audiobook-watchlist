@@ -54,4 +54,31 @@
       apply(stored);
     }
   }
+
+  /* The header search looks the same on every page. On Discover it jumps to the
+     search card on this page instead of opening a second search field. */
+  function focusPageSearch() {
+    if (card.scrollIntoView) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (input) input.focus({ preventScroll: true });
+  }
+
+  var headerForms = document.querySelectorAll('.site-header form.search-form');
+  for (var f = 0; f < headerForms.length; f++) {
+    headerForms[f].addEventListener('submit', function (event) {
+      var field = this.querySelector('input[name="q"]');
+      if (field && field.value.trim()) return;
+      event.preventDefault();
+      focusPageSearch();
+    });
+  }
+
+  var headerToggle = document.querySelector('.site-header .search-menu > summary');
+  if (headerToggle) {
+    headerToggle.addEventListener('click', function (event) {
+      event.preventDefault();
+      var details = headerToggle.parentElement;
+      if (details && details.hasAttribute('open')) details.removeAttribute('open');
+      focusPageSearch();
+    });
+  }
 })();

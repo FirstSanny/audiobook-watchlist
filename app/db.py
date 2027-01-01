@@ -102,6 +102,29 @@ CREATE TABLE IF NOT EXISTS user_titles (
 
 CREATE INDEX IF NOT EXISTS idx_user_titles_username ON user_titles(username);
 CREATE INDEX IF NOT EXISTS idx_user_titles_watch ON user_titles(watch_id);
+
+CREATE TABLE IF NOT EXISTS ignored_titles (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL,
+    asin TEXT NOT NULL,
+    title TEXT NOT NULL,
+    authors TEXT NOT NULL DEFAULT '[]',
+    series_name TEXT,
+    series_asin TEXT,
+    reason TEXT NOT NULL CHECK (reason IN ('already_read', 'disliked')),
+    created_at TEXT NOT NULL,
+    UNIQUE (username, asin)
+);
+
+CREATE INDEX IF NOT EXISTS idx_ignored_titles_username ON ignored_titles(username);
+
+CREATE TABLE IF NOT EXISTS ignored_series (
+    username TEXT NOT NULL,
+    series_key TEXT NOT NULL,
+    series_name TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (username, series_key)
+);
 """
 
 META_DEFAULTS: dict[str, str] = {
@@ -659,6 +682,105 @@ def ignore_title(conn: sqlite3.Connection, asin: str, username: str, now: str) -
         (username, now, now, asin),
     )
     return cur.rowcount == 1
+
+
+IGNORE_REASONS = ("already_read", "disliked")
+
+
+def add_ignored_title(
+    conn: sqlite3.Connection,
+    username: str,
+    *,
+    asin: str,
+    title: str,
+    authors: list[str] | tuple[str, ...] = (),
+    series_name: str | None = None,
+    series_asin: str | None = None,
+    reason: str,
+    now: str,
+) -> bool:
+    """Remember a title the user never wants to see in recommendations again."""
+    if reason not in IGNORE_REASONS:
+        raise ValueError(f"Unknown ignore reason: {reason}")
+    asin_key = str(asin or "").strip().upper()
+    if not asin_key:
+        raise ValueError("An ASIN is required")
+    names = [str(name) for name in authors if str(name or "").strip()]
+    cur = conn.execute(
+        "INSERT INTO ignored_titles (username, asin, title, authors, series_name, series_asin,"
+        " reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+        " ON CONFLICT(username, asin) DO UPDATE SET title = excluded.title,"
+        " authors = excluded.authors, series_name = excluded.series_name,"
+        " series_asin = excluded.series_asin, reason = excluded.reason,"
+        " created_at = excluded.created_at",
+        (
+            username,
+            asin_key,
+            str(title or "").strip(),
+            json.dumps(names),
+            str(series_name or "").strip() or None,
+            str(series_asin or "").strip() or None,
+            reason,
+            now,
+        ),
+    )
+    return cur.rowcount == 1
+
+
+def remove_ignored_title(conn: sqlite3.Connection, username: str, asin: str) -> bool:
+    cur = conn.execute(
+        "DELETE FROM ignored_titles WHERE username = ? AND asin = ?",
+        (username, str(asin or "").strip().upper()),
+    )
+    return cur.rowcount == 1
+
+
+def list_ignored_titles(conn: sqlite3.Connection, username: str) -> list[sqlite3.Row]:
+    return list(
+        conn.execute(
+            "SELECT * FROM ignored_titles WHERE username = ?"
+            " ORDER BY created_at DESC, title COLLATE NOCASE",
+            (username,),
+        ).fetchall()
+    )
+
+
+def add_ignored_series(
+    conn: sqlite3.Connection,
+    username: str,
+    *,
+    series_key: str,
+    series_name: str,
+    now: str,
+) -> None:
+    key = str(series_key or "").strip().casefold()
+    if not key:
+        return
+    conn.execute(
+        "INSERT INTO ignored_series (username, series_key, series_name, created_at)"
+        " VALUES (?, ?, ?, ?)"
+        " ON CONFLICT(username, series_key) DO UPDATE SET"
+        " series_name = excluded.series_name, created_at = excluded.created_at",
+        (username, key, str(series_name or "").strip() or key, now),
+    )
+
+
+def remove_ignored_series(conn: sqlite3.Connection, username: str, series_key: str) -> bool:
+    cur = conn.execute(
+        "DELETE FROM ignored_series WHERE username = ? AND series_key = ?",
+        (username, str(series_key or "").strip().casefold()),
+    )
+    return cur.rowcount == 1
+
+
+def list_ignored_series(conn: sqlite3.Connection, username: str) -> list[sqlite3.Row]:
+    return list(
+        conn.execute(
+            "SELECT * FROM ignored_series WHERE username = ?"
+            " ORDER BY created_at DESC, series_name COLLATE NOCASE",
+            (username,),
+        ).fetchall()
+    )
 
 
 def mark_present(conn: sqlite3.Connection, asin: str, abs_item_id: str, now: str) -> bool:

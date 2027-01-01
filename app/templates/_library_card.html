@@ -18,4 +18,9 @@
       {% if item.series_text %}<p class="card-release">{{ item.series_text }}</p>{% endif %}
     </div>
   {% if item.url %}</a>{% else %}</div>{% endif %}
+  {% if ignore_control and item.asin %}
+  {% set ignore_asin = item.asin %}
+  {% set ignore_meta = item.ignore_meta %}
+  {% include "_ignore_control.html" %}
+  {% endif %}
 </article>

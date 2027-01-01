@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import date
 from typing import Any
 
@@ -1158,6 +1159,14 @@ def test_recommendations_template_translations_exist() -> None:
         "LLM connection works: {reply}",
         "Save LLM settings",
         "Test connection",
+        "Ignore list",
+        "Already read/listened",
+        "Didn't like it",
+        "Hide from recommendations",
+        "Ignored titles",
+        "Ignored series",
+        "Reading your listening history…",
+        "Recommendations could not be loaded right now. Reload the page to retry.",
     ):
         assert key in TRANSLATIONS, key
 
@@ -1238,7 +1247,9 @@ def test_wish_deep_link_still_selects_the_ai_mode(settings: Settings) -> None:
     assert 'data-recs-src="/recommendations?wish=Weltraum"' in page.text
 
 
-def test_header_search_points_to_discover_and_hides_on_discover(settings: Settings) -> None:
+def test_header_search_looks_the_same_on_discover_and_uses_the_page_search(
+    settings: Settings,
+) -> None:
     fake = FakeCatalog(categories=CATEGORY_TREE)
     with client_for(
         settings, user="alice", csrf="tok", audible_factory=lambda _settings: fake
@@ -1250,9 +1261,11 @@ def test_header_search_points_to_discover_and_hides_on_discover(settings: Settin
     assert 'action="/search"' not in home.text
     assert 'id="header-search"' in home.text
     assert 'id="header-search"' in watched.text
-    assert 'id="header-search"' not in discover.text
-    assert 'id="header-search-mobile"' not in discover.text
-    assert discover.text.count('action="/discover"') == 1  # only the unified form
+    assert 'id="header-search"' in discover.text
+    assert 'id="header-search-mobile"' in discover.text
+    assert discover.text.count('action="/discover"') == 3  # header desktop + mobile + search card
+    assert "discover-search.js" in discover.text
+    assert 'id="search-combined"' in discover.text
 
 
 def test_discover_search_lists_watched_titles_missing_from_the_catalogue(
@@ -1277,3 +1290,358 @@ def test_discover_search_lists_watched_titles_missing_from_the_catalogue(
     assert 'class="result-item result-title"' in page.text
     assert "Sondria Sonderband" in page.text
     assert 'href="/titles/B0LOCAL001"' in page.text
+
+
+def add_ignored(
+    settings: Settings,
+    *,
+    asin: str,
+    title: str,
+    authors: tuple[str, ...] = ("Zogarth",),
+    series_name: str | None = None,
+    reason: str = "already_read",
+    user: str = "akadmin",
+) -> None:
+    db.init_db(settings.database_path)
+    conn = db.connect(settings.database_path)
+    try:
+        db.add_ignored_title(
+            conn,
+            user,
+            asin=asin,
+            title=title,
+            authors=list(authors),
+            series_name=series_name,
+            reason=reason,
+            now=T0,
+        )
+        if reason == "disliked" and series_name:
+            db.add_ignored_series(
+                conn,
+                user,
+                series_key=recommender.series_key(series_name),
+                series_name=series_name,
+                now=T0,
+            )
+    finally:
+        conn.close()
+
+
+def ignored_rows(settings: Settings, user: str = "akadmin") -> list[Any]:
+    conn = db.connect(settings.database_path)
+    try:
+        return db.list_ignored_titles(conn, user)
+    finally:
+        conn.close()
+
+
+def test_ignore_rules_match_asin_title_and_series() -> None:
+    rules = recommender.IgnoreRules(
+        asins=frozenset({"B0AAA00001"}),
+        title_keys=frozenset({recommender.title_identity("Der Titel", ["Anna Example"])}),
+        series_keys=frozenset({recommender.series_key("Drachenwacht #2")}),
+    )
+    assert rules.matches(asin="b0aaa00001")
+    assert rules.matches(title="  Der  Titel! ", authors=["Anna Example"])
+    assert rules.matches(series_name="Drachenwacht")
+    assert not rules.matches(
+        asin="B0OTHER001", title="Anderes Buch", authors=["X"], series_name="Andere Reihe"
+    )
+    assert rules.signature() == rules.signature()
+
+
+def test_db_ignore_list_keeps_users_apart_and_upserts(settings: Settings) -> None:
+    db.init_db(settings.database_path)
+    conn = db.connect(settings.database_path)
+    try:
+        db.add_ignored_title(
+            conn,
+            "alice",
+            asin="b0aaa00001",
+            title="Buch",
+            authors=["Autor"],
+            reason="already_read",
+            now=T0,
+        )
+        db.add_ignored_title(
+            conn,
+            "alice",
+            asin="B0AAA00001",
+            title="Buch",
+            authors=["Autor"],
+            series_name="Reihe",
+            reason="disliked",
+            now=T0,
+        )
+        db.add_ignored_title(
+            conn,
+            "bob",
+            asin="B0BOB00001",
+            title="Bobs Buch",
+            authors=["Bob"],
+            reason="already_read",
+            now=T0,
+        )
+        alice = db.list_ignored_titles(conn, "alice")
+        assert [(row["asin"], row["reason"], row["series_name"]) for row in alice] == [
+            ("B0AAA00001", "disliked", "Reihe")
+        ]
+        db.add_ignored_series(conn, "alice", series_key="Reihe", series_name="Reihe", now=T0)
+        assert [row["series_key"] for row in db.list_ignored_series(conn, "alice")] == ["reihe"]
+        assert db.remove_ignored_title(conn, "alice", "B0AAA00001") is True
+        assert db.remove_ignored_title(conn, "alice", "B0AAA00001") is False
+        assert db.remove_ignored_series(conn, "alice", "REIHE") is True
+        assert [row["asin"] for row in db.list_ignored_titles(conn, "bob")] == ["B0BOB00001"]
+    finally:
+        conn.close()
+
+
+def test_ignore_list_page_searches_adds_and_removes_titles(settings: Settings) -> None:
+    products = [
+        catalog_product(
+            "B0PRIMAL01",
+            "Primal Hunter 1",
+            series_asin="B0PRIMALSR",
+            series_name="Primal Hunter",
+            sequence="1",
+        ),
+        catalog_product(
+            "B0PRIMAL02",
+            "Primal Hunter 2",
+            series_asin="B0PRIMALSR",
+            series_name="Primal Hunter",
+            sequence="2",
+        ),
+    ]
+    fake = FakeCatalog(categories=CATEGORY_TREE, keyword_results={"primal": products})
+    with client_for(
+        settings, user="alice", csrf="tok", audible_factory=lambda _settings: fake
+    ) as client:
+        page = client.get("/ignored")
+        assert page.status_code == 200
+        assert "Ignore list" in page.text
+        assert "No ignored titles yet." in page.text
+        assert 'action="/ignored"' in page.text
+
+        results = client.get("/ignored", params={"q": "primal"})
+        assert results.status_code == 200
+        assert 'name="asin" value="B0PRIMAL01"' in results.text
+        assert 'name="asin" value="B0PRIMAL02"' in results.text
+        assert 'name="reason" value="already_read"' in results.text
+        assert 'name="reason" value="disliked"' in results.text
+        metas = re.findall(r'name="meta" value="([^"]+)"', results.text)
+        assert len(metas) == 2
+
+        added = client.post(
+            "/ignored/add",
+            data={
+                "csrf": "tok",
+                "next": "/ignored",
+                "asin": ["B0PRIMAL01", "B0PRIMAL02"],
+                "meta": metas,
+                "reason": "disliked",
+            },
+            follow_redirects=True,
+        )
+        assert added.status_code == 200
+        assert "Added 2 titles to the ignore list." in added.text
+        assert "Primal Hunter 1" in added.text
+        assert "Primal Hunter 2" in added.text
+        assert "Ignored series" in added.text
+        assert 'value="primal hunter"' in added.text
+        assert "badge-disliked" in added.text
+        assert "badge-series" in added.text
+
+        with client_for(
+            settings, user="bob", csrf="tok", audible_factory=lambda _settings: fake
+        ) as bob:
+            bob_page = bob.get("/ignored")
+        assert "No ignored titles yet." in bob_page.text
+        assert "Primal Hunter 1" not in bob_page.text
+
+        removed = client.post(
+            "/ignored/remove",
+            data={"csrf": "tok", "next": "/ignored", "asin": "B0PRIMAL01"},
+            follow_redirects=True,
+        )
+        assert "Removed from the ignore list." in removed.text
+        assert "Primal Hunter 1" not in removed.text
+        assert "Primal Hunter 2" in removed.text
+
+        series_removed = client.post(
+            "/ignored/series/remove",
+            data={"csrf": "tok", "next": "/ignored", "series_key": "primal hunter"},
+            follow_redirects=True,
+        )
+        assert "Removed series from the ignore list." in series_removed.text
+        assert "Ignored series" not in series_removed.text
+    rows = ignored_rows(settings, "alice")
+    assert [row["asin"] for row in rows] == ["B0PRIMAL02"]
+    assert rows[0]["reason"] == "disliked"
+
+
+def test_ignore_list_add_requires_reason_and_selection(settings: Settings) -> None:
+    with client_for(settings, user="alice", csrf="tok") as client:
+        no_reason = client.post(
+            "/ignored/add",
+            data={"csrf": "tok", "next": "/ignored", "asin": "B0AAA00001", "reason": ""},
+            follow_redirects=True,
+        )
+        no_title = client.post(
+            "/ignored/add",
+            data={"csrf": "tok", "next": "/ignored", "reason": "already_read"},
+            follow_redirects=True,
+        )
+    assert "Choose a reason." in no_reason.text
+    assert "Select at least one title." in no_title.text
+    assert ignored_rows(settings, "alice") == []
+
+
+def test_recs_fragment_hides_ignored_title_and_whole_series(settings: Settings) -> None:
+    def build_catalogue() -> FakeCatalog:
+        return FakeCatalog(
+            categories=CATEGORY_TREE,
+            category_results={
+                ("18571911011", "AvgRating", 0): [
+                    catalog_product(
+                        "B0SERIES01",
+                        "Band 1",
+                        series_asin="B0SER01XXX",
+                        series_name="Drachenwacht",
+                        sequence="1",
+                    ),
+                    catalog_product(
+                        "B0SERIES02",
+                        "Band 2",
+                        series_asin="B0SER01XXX",
+                        series_name="Drachenwacht",
+                        sequence="2",
+                    ),
+                    catalog_product("B0FREE0001", "Freies Buch", release="2024-01-01"),
+                ]
+            },
+        )
+
+    def fetch() -> str:
+        with client_for(
+            settings,
+            user="akadmin",
+            csrf="tok",
+            email="ale.bartsch@gmail.com",
+            audible_factory=lambda _settings: build_catalogue(),
+            abs_factory=lambda _settings: history_fake(),
+        ) as client:
+            fragment = client.get("/recommendations")
+        assert fragment.status_code == 200
+        return fragment.text
+
+    base = fetch()
+    assert "Band 1" in base
+    assert "Band 2" in base
+    assert "Freies Buch" in base
+    assert 'action="/ignored/add"' in base
+    assert 'value="already_read"' in base
+    assert 'value="disliked"' in base
+
+    add_ignored(
+        settings,
+        asin="B0SERIES01",
+        title="Band 1",
+        series_name="Drachenwacht",
+        reason="disliked",
+    )
+    after_series = fetch()
+    assert "Band 1" not in after_series
+    assert "Band 2" not in after_series
+    assert "Freies Buch" in after_series
+
+    conn = db.connect(settings.database_path)
+    try:
+        db.remove_ignored_title(conn, "akadmin", "B0SERIES01")
+        db.remove_ignored_series(conn, "akadmin", "drachenwacht")
+    finally:
+        conn.close()
+    add_ignored(
+        settings,
+        asin="B0SERIES01",
+        title="Band 1",
+        series_name="Drachenwacht",
+        reason="already_read",
+    )
+    after_read = fetch()
+    assert "Band 1" not in after_read
+    assert "Band 2" in after_read
+
+
+def test_recs_fragment_skips_ignored_titles_for_the_llm(settings: Settings) -> None:
+    active = llm_settings(settings)
+    add_ignored(
+        settings,
+        asin="B0RANK0001",
+        title="Der Kampf des Drachen",
+        authors=("Zogarth",),
+        reason="already_read",
+    )
+    llm = FakeLlm(
+        json.dumps({"categories": ["18571911011"], "keywords": [], "authors": []}),
+        json.dumps(
+            {
+                "picks": [
+                    {"asin": "B0RANK0001", "reason": "darf nicht erscheinen"},
+                    {"asin": "B0RANK0002", "reason": "guter Tipp"},
+                ]
+            }
+        ),
+    )
+    with history_client(active, llm_factory=lambda _settings: llm) as client:
+        fragment = client.get("/recommendations?wish=Fantasy")
+    assert fragment.status_code == 200
+    assert "guter Tipp" in fragment.text
+    assert "darf nicht erscheinen" not in fragment.text
+    assert "B0RANK0001" not in fragment.text
+    assert "B0RANK0001" not in user_prompt(llm.calls[1])
+
+
+def test_recs_fragment_library_shelf_skips_ignored_titles(settings: Settings) -> None:
+    fake_abs = FakeHistoryAbs(
+        users=USERS,
+        sessions={
+            "u-email": [
+                make_session(
+                    "s1",
+                    title="Dragon Wardens",
+                    author="Anna Example",
+                    asin="B0HEARD001",
+                    days_ago=1,
+                )
+            ]
+        },
+        items=[
+            abs_item("item-a", "Bleibt im Regal", asin="B0LIBK0001", added_at=2_000_000_000_000),
+            abs_item("item-b", "Doch ignoriert", asin="B0LIBK0002", added_at=1_900_000_000_000),
+        ],
+    )
+    add_ignored(settings, asin="B0LIBK0002", title="Doch ignoriert", reason="already_read")
+    with history_client(settings, abs_fake=fake_abs) as client:
+        fragment = client.get("/recommendations")
+    assert "Bleibt im Regal" in fragment.text
+    assert "Doch ignoriert" not in fragment.text
+    assert "1 unlistened titles in your library" in fragment.text
+
+
+def test_discover_loading_uses_skeleton_and_progress_steps(settings: Settings) -> None:
+    fake = FakeCatalog(categories=CATEGORY_TREE)
+    with client_for(
+        settings, user="alice", csrf="tok", audible_factory=lambda _settings: fake
+    ) as client:
+        landing = client.get("/discover")
+        ai = client.get("/discover", params={"q": "Fantasy", "mode": "ai"})
+    assert 'class="reco-loading"' in landing.text
+    assert 'class="skeleton' in landing.text
+    assert 'data-ai="0"' in landing.text
+    assert 'data-ai="1"' in ai.text
+    assert 'data-step-1="Reading your listening history…"' in landing.text
+    assert 'data-step-2="Searching the Audible catalogue…"' in landing.text
+    assert 'data-step-3="Asking the AI for its picks…"' in landing.text
+    assert "data-loading-error=" in landing.text
+    assert "Loading recommendations…" in landing.text

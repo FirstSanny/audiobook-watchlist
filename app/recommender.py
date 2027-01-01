@@ -56,6 +56,37 @@ class LlmError(RuntimeError):
     """The configured LLM endpoint failed or returned unusable data."""
 
 
+@dataclass(frozen=True)
+class IgnoreRules:
+    """Titles (and optionally whole series) hidden from a user's recommendations."""
+
+    asins: frozenset[str] = frozenset()
+    title_keys: frozenset[tuple[str, str]] = frozenset()
+    series_keys: frozenset[str] = frozenset()
+
+    def matches(
+        self,
+        *,
+        asin: Any = "",
+        title: Any = "",
+        authors: Any = (),
+        series_name: Any = "",
+    ) -> bool:
+        if asin and str(asin).strip().upper() in self.asins:
+            return True
+        if title and title_identity(title, authors) in self.title_keys:
+            return True
+        return bool(series_name and series_key(series_name) in self.series_keys)
+
+    def signature(self) -> tuple[Any, ...]:
+        """Hashable fingerprint for caches: changes as soon as the ignore list changes."""
+        return (
+            tuple(sorted(self.asins)),
+            tuple(sorted(self.title_keys)),
+            tuple(sorted(self.series_keys)),
+        )
+
+
 def llm_language(lang: str | None) -> str:
     code = (lang or "en").strip().lower()[:2]
     return LANGUAGE_NAMES.get(code, "English")
@@ -553,10 +584,21 @@ def parse_picks(text: str, candidates: list[ProductInfo]) -> list[Pick]:
 # --------------------------------------------------------------------------- #
 
 
-def _usable(info: ProductInfo | None, excluded: set[str]) -> bool:
+def _usable(
+    info: ProductInfo | None,
+    excluded: set[str],
+    ignore_rules: IgnoreRules | None = None,
+) -> bool:
     if info is None or not info.asin:
         return False
     if info.asin.upper() in excluded:
+        return False
+    if ignore_rules is not None and ignore_rules.matches(
+        asin=info.asin,
+        title=info.title,
+        authors=info.authors,
+        series_name=info.series_name,
+    ):
         return False
     return not info.is_preorder
 
@@ -566,12 +608,13 @@ def _collect_infos(
     *,
     excluded: set[str],
     limit: int,
+    ignore_rules: IgnoreRules | None = None,
 ) -> list[ProductInfo]:
     result: list[ProductInfo] = []
     seen: set[str] = set()
     for items in sources:
         for info in items or []:
-            if not _usable(info, excluded):
+            if not _usable(info, excluded, ignore_rules):
                 continue
             asin = info.asin.upper()
             if asin in seen:
@@ -591,6 +634,7 @@ def collect_candidates(
     client_factory: Any,
     cache: Any,
     limit: int = CANDIDATE_LIMIT,
+    ignore_rules: IgnoreRules | None = None,
 ) -> list[ProductInfo]:
     """Fetch real catalogue titles for the categories, keywords and authors in ``plan``."""
     sources: list[list[ProductInfo] | None] = []
@@ -625,7 +669,7 @@ def collect_candidates(
                 cache=cache,
             )
         )
-    return _collect_infos(sources, excluded=excluded, limit=limit)
+    return _collect_infos(sources, excluded=excluded, limit=limit, ignore_rules=ignore_rules)
 
 
 def fallback_plan(profile: HistoryProfile, wish: str) -> dict[str, list[str]]:
@@ -650,6 +694,7 @@ def recommend_with_llm(
     client_factory: Any,
     cache: Any,
     limit: int = PICK_LIMIT,
+    ignore_rules: IgnoreRules | None = None,
 ) -> LlmResult:
     """Two-step recommendation: plan the catalogue search, then pick from real candidates."""
     categories = catalog.category_tree(settings, client_factory=client_factory, cache=cache) or []
@@ -662,6 +707,7 @@ def recommend_with_llm(
         excluded=excluded,
         client_factory=client_factory,
         cache=cache,
+        ignore_rules=ignore_rules,
     )
     if not candidates and (wish.strip() or not plan.get("categories")):
         fallback = fallback_plan(profile, wish)
@@ -672,9 +718,13 @@ def recommend_with_llm(
                 excluded=excluded,
                 client_factory=client_factory,
                 cache=cache,
+                ignore_rules=ignore_rules,
             )
             candidates = _collect_infos(
-                [candidates, extra], excluded=excluded, limit=CANDIDATE_LIMIT
+                [candidates, extra],
+                excluded=excluded,
+                limit=CANDIDATE_LIMIT,
+                ignore_rules=ignore_rules,
             )
     if not candidates:
         return LlmResult(note="no_candidates", plan=plan)
@@ -703,6 +753,7 @@ def history_rails(
     client_factory: Any,
     cache: Any,
     languages: frozenset[str] | None = None,
+    ignore_rules: IgnoreRules | None = None,
 ) -> list[Rail]:
     """Deterministic recommendations: more from the top author and the top genre."""
     rails: list[Rail] = []
@@ -714,7 +765,7 @@ def history_rails(
     def keep(items: list[ProductInfo] | None) -> list[ProductInfo]:
         kept: list[ProductInfo] = []
         for info in items or []:
-            if not _usable(info, seen):
+            if not _usable(info, seen, ignore_rules):
                 continue
             if lang_filter and info.language and info.language.strip().lower() not in lang_filter:
                 continue
@@ -859,7 +910,7 @@ def title_identity(title: Any, authors: Any = ()) -> tuple[str, str]:
     )
 
 
-def _series_key(name: Any) -> str:
+def series_key(name: Any) -> str:
     return " ".join(str(name or "").split()).split(" #")[0].strip().casefold()
 
 
@@ -868,7 +919,7 @@ def profile_series_names(profile: HistoryProfile) -> set[str]:
     names: set[str] = set()
     for title in profile.titles:
         for entry in title.get("series") or []:
-            key = _series_key(entry)
+            key = series_key(entry)
             if key:
                 names.add(key)
     return names
@@ -880,6 +931,7 @@ def unheard_items(
     *,
     series_names: set[str] | frozenset[str] = frozenset(),
     limit: int = LIBRARY_SHELF_LIMIT,
+    ignore_rules: IgnoreRules | None = None,
 ) -> tuple[list[LibraryItem], int]:
     """Library titles without any listening session.
 
@@ -893,10 +945,17 @@ def unheard_items(
             continue
         if item.asin and item.asin.upper() in heard_asins:
             continue
+        if ignore_rules is not None and ignore_rules.matches(
+            asin=item.asin or "",
+            title=item.title,
+            authors=item.authors,
+            series_name=item.series_name or "",
+        ):
+            continue
         unheard.append(item)
 
     def sort_key(item: LibraryItem) -> tuple[int, float, str]:
-        continuation = bool(item.series_name) and _series_key(item.series_name) in series_names
+        continuation = bool(item.series_name) and series_key(item.series_name) in series_names
         return (0 if continuation else 1, -item.added_at, item.title.casefold())
 
     unheard.sort(key=sort_key)

@@ -1,0 +1,25 @@
+<details class="ignore-menu">
+  <summary class="ignore-summary" title="{{ t('Hide from recommendations') }}" aria-label="{{ t('Hide from recommendations') }}">
+    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+  </summary>
+  <div class="ignore-menu-panel">
+    <p class="ignore-menu-title">{{ t('Hide from recommendations') }}</p>
+    <form method="post" action="/ignored/add" class="ignore-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="next" value="{{ ignore_next if ignore_next is defined else current_url }}">
+      <input type="hidden" name="asin" value="{{ ignore_asin }}">
+      <input type="hidden" name="meta" value="{{ ignore_meta }}">
+      <input type="hidden" name="reason" value="already_read">
+      <button type="submit" class="ignore-choice">{{ t('Already read/listened') }}</button>
+    </form>
+    <form method="post" action="/ignored/add" class="ignore-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="next" value="{{ ignore_next if ignore_next is defined else current_url }}">
+      <input type="hidden" name="asin" value="{{ ignore_asin }}">
+      <input type="hidden" name="meta" value="{{ ignore_meta }}">
+      <input type="hidden" name="reason" value="disliked">
+      <button type="submit" class="ignore-choice ignore-choice-dislike">{{ t("Didn't like it") }}</button>
+    </form>
+    <p class="ignore-menu-note">{{ t("Didn't like it also ignores the series.") }}</p>
+  </div>
+</details>

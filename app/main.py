@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import calendar
 import json
 import logging
@@ -387,6 +388,7 @@ def _meta_view(meta: dict[str, Any]) -> dict[str, str]:
 
 
 def _base_context(request: Request, conn: Any, current_user: str) -> dict[str, Any]:
+    current_url = request.url.path + (f"?{request.url.query}" if request.url.query else "")
     return {
         "request": request,
         "user": current_user,
@@ -395,6 +397,7 @@ def _base_context(request: Request, conn: Any, current_user: str) -> dict[str, A
         "flash": request.session.pop("flash", None),
         "meta": _meta_view(db.all_meta(conn)),
         "lang": current_language(request, conn),
+        "current_url": current_url,
     }
 
 
@@ -494,6 +497,9 @@ def _catalog_title_view(
         "can_ignore": False,
         "in_watchlist": False,
         "catalog": True,
+        "ignore_meta": _ignore_meta(
+            info.asin, info.title, info.authors, info.series_name, info.series_asin
+        ),
     }
 
 
@@ -518,6 +524,115 @@ def _drop_title_keys(
     ]
 
 
+IGNORE_REASON_LABELS = {
+    "already_read": "Already read/listened",
+    "disliked": "Didn't like it",
+}
+
+
+def _ignore_reason_label(reason: str, lang: str = "en") -> str:
+    return translate(IGNORE_REASON_LABELS.get(reason, reason), lang)
+
+
+def _ignore_rules(rows: list[Any], series_rows: list[Any]) -> recommender.IgnoreRules:
+    asins: set[str] = set()
+    title_keys: set[tuple[str, str]] = set()
+    series_keys: set[str] = set()
+    for row in rows:
+        asin = str(row["asin"] or "").strip().upper()
+        if asin:
+            asins.add(asin)
+        title_keys.add(
+            recommender.title_identity(str(row["title"] or ""), _json_list(row["authors"]))
+        )
+    for row in series_rows:
+        key = str(row["series_key"] or "").strip().casefold()
+        if key:
+            series_keys.add(key)
+    return recommender.IgnoreRules(
+        asins=frozenset(asins),
+        title_keys=frozenset(title_keys),
+        series_keys=frozenset(series_keys),
+    )
+
+
+def _drop_ignored_views(
+    views: list[dict[str, Any]], rules: recommender.IgnoreRules
+) -> list[dict[str, Any]]:
+    return [
+        view
+        for view in views
+        if not rules.matches(
+            asin=str(view.get("asin") or ""),
+            title=str(view.get("title") or ""),
+            authors=view.get("authors") or [],
+            series_name=str(view.get("series_name") or ""),
+        )
+    ]
+
+
+def _encode_ignore_meta(payload: dict[str, Any]) -> str:
+    """Opaque form payload for the ignore list; keeps duplicate title text out of the markup."""
+    raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii")
+
+
+def _decode_ignore_meta(raw: str) -> dict[str, Any] | None:
+    try:
+        decoded = base64.urlsafe_b64decode(str(raw).encode("ascii")).decode("utf-8")
+        entry = json.loads(decoded)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return entry if isinstance(entry, dict) else None
+
+
+def _ignore_meta(
+    asin: Any, title: Any, authors: Any, series_name: Any, series_asin: Any = ""
+) -> str:
+    return _encode_ignore_meta(
+        {
+            "asin": str(asin or "").strip().upper(),
+            "title": str(title or ""),
+            "authors": [str(name) for name in (authors or []) if str(name or "").strip()],
+            "series_name": str(series_name or ""),
+            "series_asin": str(series_asin or ""),
+        }
+    )
+
+
+def _ignore_candidate(
+    view: dict[str, Any], lang: str, ignored_reasons: dict[str, str]
+) -> dict[str, Any]:
+    asin = str(view.get("asin") or "").strip().upper()
+    authors = [str(name) for name in view.get("authors") or [] if str(name or "").strip()]
+    series_name = str(view.get("series_name") or "").strip()
+    series_asin = str(view.get("series_asin") or "").strip()
+    series_text = series_name
+    if series_name and view.get("sequence"):
+        series_text = f"{series_name} #{view['sequence']}"
+    reason = ignored_reasons.get(asin, "")
+    meta = {
+        "asin": asin,
+        "title": str(view.get("title") or ""),
+        "authors": authors,
+        "series_name": series_name,
+        "series_asin": series_asin,
+    }
+    title_text = str(view.get("title") or "")
+    return {
+        "asin": asin,
+        "title": title_text,
+        "authors_text": ", ".join(authors),
+        "series_text": series_text,
+        "cover_url": view.get("cover_url"),
+        "cover_letter": view.get("cover_letter") or title_text[:1].upper() or "?",
+        "already_ignored": bool(reason),
+        "reason_label": _ignore_reason_label(reason, lang) if reason else "",
+        "meta_json": _encode_ignore_meta(meta),
+        "url": f"/titles/{asin}",
+    }
+
+
 def _abs_item_view(
     item: recommender.LibraryItem,
     *,
@@ -539,6 +654,7 @@ def _abs_item_view(
         "cover_url": f"/history/cover/{item.item_id}" if item.has_cover else "",
         "abs_url": abs_url,
         "url": abs_url or (f"/titles/{item.asin}" if item.asin else ""),
+        "ignore_meta": _ignore_meta(item.asin, item.title, item.authors, item.series_name, ""),
     }
 
 
@@ -1342,10 +1458,18 @@ def create_app(
         abs_index: AbsIndex,
         user: str,
         library_keys: set[tuple[str, str]] | frozenset[tuple[str, str]] = frozenset(),
+        ignore_rules: recommender.IgnoreRules | None = None,
     ) -> None:
         """Ask the LLM once per wish/profile and store the resulting card views in context."""
         cache = request.app.state.reco_cache
-        key = ("llm", user, wish.casefold(), lang, recommender.profile_summary(profile))
+        key = (
+            "llm",
+            user,
+            wish.casefold(),
+            lang,
+            recommender.profile_summary(profile),
+            ignore_rules.signature() if ignore_rules is not None else (),
+        )
         cached = cache.get(key, RECO_CACHE_SECONDS)
         try:
             if isinstance(cached, recommender.LlmResult):
@@ -1360,17 +1484,27 @@ def create_app(
                     excluded=excluded,
                     client_factory=request.app.state.audible_factory,
                     cache=request.app.state.catalog_cache,
+                    ignore_rules=ignore_rules,
                 )
                 cache.set(key, result, RECO_CACHE_SECONDS)
         except LlmError as exc:
             context["reco_error"] = str(exc)
             return
         context["reco_note"] = result.note
-        picked = {pick.info.asin.upper() for pick in result.picks}
+        picked: set[str] = set()
         titles: list[dict[str, Any]] = []
         for pick in result.picks:
+            info = pick.info
+            if ignore_rules is not None and ignore_rules.matches(
+                asin=info.asin,
+                title=info.title,
+                authors=info.authors,
+                series_name=info.series_name or "",
+            ):
+                continue
+            picked.add(info.asin.upper())
             view = _catalog_title_view(
-                pick.info,
+                info,
                 lang,
                 abs_index=abs_index,
                 abs_link_base=active.abs_link_base_url,
@@ -2262,6 +2396,229 @@ def create_app(
                 "series": list(series.values())[:6],
             }
         )
+
+    @app.get("/ignored", response_class=HTMLResponse)
+    def ignored_page(request: Request, q: str | None = None) -> HTMLResponse:
+        """Ignore list: pick titles that should disappear from recommendations."""
+        current_user = str(request.session.get("user") or "")
+        query = " ".join((q or "").split())
+        conn = db.connect(settings.database_path)
+        try:
+            active = db.effective_settings(conn, settings)
+            context = _base_context(request, conn, current_user)
+            lang = str(context["lang"])
+            abs_index = db.load_abs_index(conn)
+            abs_link_base = active.abs_link_base_url
+            ignored_rows = db.list_ignored_titles(conn, current_user)
+            series_rows = db.list_ignored_series(conn, current_user)
+            local_views = [
+                _title_view(row, current_user, abs_link_base, lang, abs_index=abs_index)
+                for row in db.list_titles(conn, owner=current_user)
+            ]
+        finally:
+            conn.close()
+        ignored_reasons = {str(row["asin"]).upper(): str(row["reason"]) for row in ignored_rows}
+        series_keys = {str(row["series_key"]) for row in series_rows}
+        candidates: list[dict[str, Any]] = []
+        catalog_unavailable = False
+        if query:
+            needle = query.casefold()
+            local_matches = [view for view in local_views if _title_matches(view, needle)][:8]
+            found = catalog.discover_titles(active, query, limit=12, **_catalog_params(request))
+            if found is None:
+                catalog_unavailable = True
+            by_asin: dict[str, dict[str, Any]] = {}
+            for view in local_matches:
+                asin = str(view.get("asin") or "").strip().upper()
+                if asin:
+                    by_asin[asin] = _ignore_candidate(view, lang, ignored_reasons)
+            for info in found or []:
+                asin = info.asin.strip().upper()
+                if asin and asin not in by_asin:
+                    view = _catalog_title_view(
+                        info, lang, abs_index=abs_index, abs_link_base=abs_link_base
+                    )
+                    by_asin[asin] = _ignore_candidate(view, lang, ignored_reasons)
+            candidates = list(by_asin.values())[:16]
+        ignored_views = []
+        for row in ignored_rows:
+            authors = _json_list(row["authors"])
+            series_name = str(row["series_name"] or "")
+            key = recommender.series_key(series_name) if series_name else ""
+            reason = str(row["reason"])
+            ignored_views.append(
+                {
+                    "asin": str(row["asin"]),
+                    "title": str(row["title"]),
+                    "authors_text": ", ".join(authors),
+                    "series_name": series_name,
+                    "series_ignored": bool(key and key in series_keys),
+                    "reason": reason,
+                    "reason_label": _ignore_reason_label(reason, lang),
+                    "created_text": _format_date(str(row["created_at"] or "")[:10], lang),
+                }
+            )
+        context.update(
+            {
+                "q": query,
+                "candidates": candidates,
+                "catalog_unavailable": catalog_unavailable,
+                "ignored_titles": ignored_views,
+                "ignored_series": [
+                    {"key": str(row["series_key"]), "name": str(row["series_name"])}
+                    for row in series_rows
+                ],
+            }
+        )
+        return templates.TemplateResponse(request=request, name="ignored.html", context=context)
+
+    @app.post("/ignored/add")
+    async def add_ignored_titles(request: Request) -> RedirectResponse:
+        form = await _read_form_values_and_csrf(request)
+        username = str(request.session["user"])
+        flat = {key: values[0] for key, values in form.items() if values}
+        next_url = _next_target(flat, "/ignored")
+        reason = (flat.get("reason") or "").strip()
+        if reason not in db.IGNORE_REASONS:
+            _flash(request, "Choose a reason.", "warning")
+            return RedirectResponse(next_url, status_code=303)
+        selected: list[str] = []
+        seen: set[str] = set()
+        for raw in form.get("asin", []):
+            asin = str(raw).strip().upper()
+            if _ASIN_RE.fullmatch(asin) and asin not in seen:
+                seen.add(asin)
+                selected.append(asin)
+        if not selected:
+            _flash(request, "Select at least one title.", "warning")
+            return RedirectResponse(next_url, status_code=303)
+        meta_by_asin: dict[str, dict[str, Any]] = {}
+        for raw in form.get("meta", []):
+            entry = _decode_ignore_meta(raw)
+            if entry is None:
+                continue
+            asin = str(entry.get("asin") or "").strip().upper()
+            if asin and asin not in meta_by_asin:
+                meta_by_asin[asin] = entry
+        conn = db.connect(settings.database_path)
+        try:
+            active = db.effective_settings(conn, settings)
+            local_rows: dict[str, Any] = {}
+            for asin in selected:
+                row = db.get_title(conn, asin)
+                if row is not None:
+                    local_rows[asin] = row
+        finally:
+            conn.close()
+        resolved: list[dict[str, Any]] = []
+        missing = 0
+        for asin in selected:
+            meta = meta_by_asin.get(asin) or {}
+            authors_raw = meta.get("authors")
+            authors = (
+                [str(name) for name in authors_raw if str(name or "").strip()]
+                if isinstance(authors_raw, list)
+                else []
+            )
+            title = str(meta.get("title") or "").strip()
+            series_name = str(meta.get("series_name") or "").strip()
+            series_asin = str(meta.get("series_asin") or "").strip()
+            if not title and asin in local_rows:
+                row = local_rows[asin]
+                title = str(row["title"])
+                authors = _json_list(row["authors"])
+                series_name = str(row["series_name"] or "")
+                series_asin = str(row["series_asin"] or "")
+            if not title:
+                info = catalog.product_by_asin(active, asin, **_catalog_params(request))
+                if info is not None:
+                    title = info.title
+                    authors = list(info.authors)
+                    series_name = info.series_name or ""
+                    series_asin = info.series_asin or ""
+            if not title:
+                missing += 1
+                continue
+            resolved.append(
+                {
+                    "asin": asin,
+                    "title": title,
+                    "authors": authors,
+                    "series_name": series_name,
+                    "series_asin": series_asin,
+                }
+            )
+        added = 0
+        if resolved:
+            conn = db.connect(settings.database_path)
+            try:
+                now = db.utc_now_iso()
+                for entry in resolved:
+                    db.add_ignored_title(
+                        conn,
+                        username,
+                        asin=entry["asin"],
+                        title=entry["title"],
+                        authors=entry["authors"],
+                        series_name=entry["series_name"],
+                        series_asin=entry["series_asin"],
+                        reason=reason,
+                        now=now,
+                    )
+                    if reason == "disliked" and entry["series_name"]:
+                        db.add_ignored_series(
+                            conn,
+                            username,
+                            series_key=recommender.series_key(entry["series_name"]),
+                            series_name=entry["series_name"],
+                            now=now,
+                        )
+                    added += 1
+            finally:
+                conn.close()
+        if added == 1:
+            _flash(request, "Added 1 title to the ignore list.")
+        elif added > 1:
+            _flash(request, "Added {count} titles to the ignore list.", count=added)
+        if missing:
+            _flash(
+                request,
+                "Could not load the selected title from the Audible catalogue.",
+                "warning",
+            )
+        return RedirectResponse(next_url, status_code=303)
+
+    @app.post("/ignored/remove")
+    async def remove_ignored_title_route(request: Request) -> RedirectResponse:
+        form = await _read_form_and_csrf(request)
+        username = str(request.session["user"])
+        asin = str(form.get("asin") or "").strip().upper()
+        conn = db.connect(settings.database_path)
+        try:
+            removed = bool(asin) and db.remove_ignored_title(conn, username, asin)
+        finally:
+            conn.close()
+        if removed:
+            _flash(request, "Removed from the ignore list.")
+        else:
+            _flash(request, "Title was not on the ignore list.", "warning")
+        return _redirect_back(form, "/ignored")
+
+    @app.post("/ignored/series/remove")
+    async def remove_ignored_series_route(request: Request) -> RedirectResponse:
+        form = await _read_form_and_csrf(request)
+        username = str(request.session["user"])
+        key = str(form.get("series_key") or "").strip().casefold()
+        conn = db.connect(settings.database_path)
+        try:
+            removed = bool(key) and db.remove_ignored_series(conn, username, key)
+        finally:
+            conn.close()
+        if removed:
+            _flash(request, "Removed series from the ignore list.")
+        else:
+            _flash(request, "Series was not on the ignore list.", "warning")
+        return _redirect_back(form, "/ignored")
 
     @app.get("/settings", response_class=HTMLResponse)
     def settings_page(request: Request) -> HTMLResponse:
@@ -3177,7 +3534,11 @@ def create_app(
             context = _base_context(request, conn, current_user)
             lang = str(context["lang"])
             abs_user, reason = resolve_abs_user(conn, active, request)
+            ignored_rows = db.list_ignored_titles(conn, current_user)
+            ignored_series_rows = db.list_ignored_series(conn, current_user)
+            ignore_rules = _ignore_rules(ignored_rows, ignored_series_rows)
             excluded = {asin.upper() for asin in db.known_asins(conn)}
+            excluded.update(ignore_rules.asins)
             abs_index = db.load_abs_index(conn)
         finally:
             conn.close()
@@ -3205,6 +3566,11 @@ def create_app(
                 "reco_rails": [],
                 "reco_library": [],
                 "reco_library_total": 0,
+                "ignore_next": (
+                    "/discover?" + urlencode({"q": wish_text, "mode": "ai"})
+                    if wish_requested
+                    else "/discover"
+                ),
             }
         )
         library_keys: set[tuple[str, str]] = set()
@@ -3223,6 +3589,7 @@ def create_app(
                 library_items,
                 sessions,
                 series_names=recommender.profile_series_names(profile),
+                ignore_rules=ignore_rules,
             )
             context["reco_library"] = [
                 _abs_item_view(item, abs_link_base=active.abs_link_base_url) for item in shelf
@@ -3238,19 +3605,23 @@ def create_app(
                 excluded=excluded,
                 client_factory=request.app.state.audible_factory,
                 cache=request.app.state.catalog_cache,
+                ignore_rules=ignore_rules,
             )
             context["reco_rails"] = []
             for rail in rails:
                 views = _drop_title_keys(
-                    [
-                        _catalog_title_view(
-                            info,
-                            lang,
-                            abs_index=abs_index,
-                            abs_link_base=active.abs_link_base_url,
-                        )
-                        for info in rail.titles
-                    ],
+                    _drop_ignored_views(
+                        [
+                            _catalog_title_view(
+                                info,
+                                lang,
+                                abs_index=abs_index,
+                                abs_link_base=active.abs_link_base_url,
+                            )
+                            for info in rail.titles
+                        ],
+                        ignore_rules,
+                    ),
                     library_keys,
                 )
                 if views:
@@ -3273,6 +3644,7 @@ def create_app(
                         abs_index=abs_index,
                         user=current_user,
                         library_keys=library_keys,
+                        ignore_rules=ignore_rules,
                     )
             finally:
                 _close_llm_client(client, owned)
@@ -3422,6 +3794,9 @@ def _title_view(
         "can_ignore": state == "new",
         "in_watchlist": in_watchlist,
         "catalog": False,
+        "ignore_meta": _ignore_meta(
+            row["asin"], row["title"], authors, row["series_name"], row["series_asin"]
+        ),
     }
 
 

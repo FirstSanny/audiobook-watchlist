@@ -491,6 +491,58 @@ TRANSLATIONS: dict[str, str] = {
     ),
     "LLM test failed: {error}": "LLM-Test fehlgeschlagen: {error}",
     "LLM connection works: {reply}": "LLM-Verbindung funktioniert: {reply}",
+    # Ignore list
+    "Ignore list": "Ignorierliste",
+    "Hide from recommendations": "Aus Empfehlungen ausblenden",
+    "Titles here are hidden from your recommendations.": (
+        "Titel hier werden in deinen Empfehlungen ausgeblendet."
+    ),
+    "Already read/listened hides only that title; didn't like it also ignores its series.": (
+        "„Schon gelesen/gehört“ blendet nur diesen Titel aus; „Gefällt mir nicht“ ignoriert auch "
+        "die Serie."
+    ),
+    "Already read/listened": "Schon gelesen/gehört",
+    "Didn't like it": "Gefällt mir nicht",
+    "Didn't like it also ignores the series.": "„Gefällt mir nicht“ ignoriert auch die Serie.",
+    "Add titles": "Titel hinzufügen",
+    "Search titles or authors": "Titel oder Autor suchen",
+    "Title, author or series": "Titel, Autor oder Serie",
+    "Reason": "Begründung",
+    "Add selected to ignore list": "Ausgewählte zur Ignorierliste hinzufügen",
+    "On the ignore list": "Auf der Ignorierliste",
+    (
+        "Search the Audible catalogue or your watchlist, then pick the titles you never want "
+        "to see again."
+    ): (
+        "Durchsuche den Audible-Katalog oder deine Watchlist und wähle die Titel aus, die du nicht "
+        "mehr sehen möchtest."
+    ),
+    "Ignored titles": "Ignorierte Titel",
+    "No ignored titles yet.": "Noch keine ignorierten Titel.",
+    "Ignored series": "Ignorierte Serien",
+    "Series ignored": "Serie ignoriert",
+    "Titles from these series are hidden from your recommendations.": (
+        "Titel aus diesen Serien werden in deinen Empfehlungen ausgeblendet."
+    ),
+    "Remove": "Entfernen",
+    "Choose a reason.": "Bitte eine Begründung wählen.",
+    "Select at least one title.": "Wähle mindestens einen Titel aus.",
+    "Added 1 title to the ignore list.": "1 Titel zur Ignorierliste hinzugefügt.",
+    "Added {count} titles to the ignore list.": "{count} Titel zur Ignorierliste hinzugefügt.",
+    "Could not load the selected title from the Audible catalogue.": (
+        "Der ausgewählte Titel konnte nicht aus dem Audible-Katalog geladen werden."
+    ),
+    "Removed from the ignore list.": "Von der Ignorierliste entfernt.",
+    "Title was not on the ignore list.": "Titel stand nicht auf der Ignorierliste.",
+    "Removed series from the ignore list.": "Serie von der Ignorierliste entfernt.",
+    "Series was not on the ignore list.": "Serie stand nicht auf der Ignorierliste.",
+    # Recommendation loading state
+    "Reading your listening history…": "Hörverlauf wird gelesen…",
+    "Searching the Audible catalogue…": "Audible-Katalog wird durchsucht…",
+    "Asking the AI for its picks…": "Die KI wählt Titel aus…",
+    "Recommendations could not be loaded right now. Reload the page to retry.": (
+        "Empfehlungen konnten gerade nicht geladen werden. Seite neu laden zum Wiederholen."
+    ),
 }
 
 TRANSLATIONS_BY_LANGUAGE: dict[str, dict[str, str]] = {"de": TRANSLATIONS}

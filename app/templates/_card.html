@@ -34,4 +34,9 @@
       {% if title.rating_text %}<p class="card-rating">{{ title.rating_text }}</p>{% endif %}
     </div>
   </a>
+  {% if ignore_control %}
+  {% set ignore_asin = title.asin %}
+  {% set ignore_meta = title.ignore_meta %}
+  {% include "_ignore_control.html" %}
+  {% endif %}
 </article>

@@ -14,4 +14,7 @@
       {% if title.reason %}<p class="reco-reason">{{ title.reason }}</p>{% endif %}
     </div>
   </a>
+  {% set ignore_asin = title.asin %}
+  {% set ignore_meta = title.ignore_meta %}
+  {% include "_ignore_control.html" %}
 </article>

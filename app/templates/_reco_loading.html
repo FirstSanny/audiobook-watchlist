@@ -1,0 +1,28 @@
+<div class="reco-loading" role="status" aria-live="polite" aria-busy="true">
+  <span class="skeleton skeleton-heading" aria-hidden="true"></span>
+  <p class="reco-loading-status">
+    <span class="reco-spinner" aria-hidden="true"></span>
+    <span class="reco-loading-text">{{ t('Loading recommendations…') }}</span>
+  </p>
+  <div class="reco-picks reco-skeleton-grid" aria-hidden="true">
+    {% for _ in range(2) %}
+    <div class="reco-card reco-skeleton-card">
+      <span class="skeleton skeleton-cover"></span>
+      <span class="reco-skeleton-lines">
+        <span class="skeleton skeleton-line skeleton-w70"></span>
+        <span class="skeleton skeleton-line skeleton-w45"></span>
+        <span class="skeleton skeleton-line skeleton-w90"></span>
+      </span>
+    </div>
+    {% endfor %}
+  </div>
+  <div class="card-rail reco-skeleton-rail" aria-hidden="true">
+    {% for _ in range(6) %}
+    <div class="reco-skeleton-rail-card">
+      <span class="skeleton skeleton-rail-cover"></span>
+      <span class="skeleton skeleton-line skeleton-w80"></span>
+      <span class="skeleton skeleton-line skeleton-w55"></span>
+    </div>
+    {% endfor %}
+  </div>
+</div>

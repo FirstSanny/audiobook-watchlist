@@ -7,8 +7,14 @@
 </div>
 
 {% if show_recs %}
-<div id="discover-recs" data-recs-src="{{ recs_url }}">
-  <p class="history-loading" role="status">{{ t('Loading recommendations…') }}</p>
+<div id="discover-recs"
+  data-recs-src="{{ recs_url }}"
+  data-ai="{{ '1' if search_mode == 'ai' else '0' }}"
+  data-step-1="{{ t('Reading your listening history…') }}"
+  data-step-2="{{ t('Searching the Audible catalogue…') }}"
+  data-step-3="{{ t('Asking the AI for its picks…') }}"
+  data-loading-error="{{ t('Recommendations could not be loaded right now. Reload the page to retry.') }}">
+  {% include "_reco_loading.html" %}
 </div>
 <script src="/static/recs.js" defer></script>
 {% endif %}
